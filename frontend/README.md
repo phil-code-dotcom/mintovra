@@ -24,7 +24,10 @@ The development app runs at `http://localhost:5173`. Set `VITE_API_BASE_URL` to 
 
 Network access is centralized in `src/lib/api.ts`. The frontend consumes the Fastify HTTP contract and validates responses with Zod. It does not access the database or backend internals.
 
+
 Supported endpoints:
+
+
 
 - `POST /api/v1/scans`
 - `GET /api/v1/scans/:scanId`

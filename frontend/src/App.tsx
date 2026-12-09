@@ -1,7 +1,7 @@
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { Activity, ArrowRight, ChevronDown, Clipboard, Clock3, FileSearch, History, LayoutDashboard, LoaderCircle, RefreshCw, Search, ShieldCheck } from 'lucide-react'
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { Activity, ArrowRight, ChevronDown, Clipboard, Clock3, FileSearch, History, LayoutDashboard, LoaderCircle, Menu, Moon, RefreshCw, Search, ShieldCheck, Sun } from 'lucide-react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { createScan, getReport, getScan, listScans } from './lib/api'
 import { mintAddressSchema, type Report, type ScanResponse, type ScanStatus } from './lib/types'
 import './index.css'
@@ -42,6 +42,21 @@ function formatDate(value?: string) {
 
 function Shell({ children }: { children: ReactNode }) {
   const [menuOpen, setMenuOpen] = useState(false)
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    const saved = localStorage.getItem('pumpfun-theme')
+    if (saved === 'light' || saved === 'dark') return saved
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  })
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    localStorage.setItem('pumpfun-theme', theme)
+  }, [theme])
+
+  function toggleTheme() {
+    setTheme((current) => current === 'light' ? 'dark' : 'light')
+  }
+
   return (
     <div className="app-shell">
       <aside className={`sidebar ${menuOpen ? 'sidebar-open' : ''}`}>
@@ -58,8 +73,17 @@ function Shell({ children }: { children: ReactNode }) {
       {menuOpen && <button className="menu-backdrop" aria-label="Close navigation" onClick={() => setMenuOpen(false)} />}
       <div className="main-column">
         <header className="topbar">
-          <button className="menu-button" type="button" aria-label="Open navigation" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}>☰</button>
+          <button className="menu-button" type="button" aria-label="Open navigation" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}><Menu size={21} /></button>
           <span className="topbar-title">Launch integrity</span>
+          <button
+            className="theme-toggle"
+            type="button"
+            onClick={toggleTheme}
+            aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+            title={theme === 'light' ? 'Dark mode' : 'Light mode'}
+          >
+            {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
+          </button>
         </header>
         <main>{children}</main>
       </div>
