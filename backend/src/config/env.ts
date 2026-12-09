@@ -1,24 +1,50 @@
 import 'dotenv/config';
 import { z } from 'zod';
 
+<<<<<<< HEAD
 const optionalUrl = z.preprocess(
   (value) => value === '' ? undefined : value,
   z.string().url().optional()
 );
+=======
+// Empty string in .env (e.g. `DATABASE_URL=`) must behave as "unset",
+// otherwise Zod URL validation crashes the process at boot (audit finding).
+const optionalUrl = z.preprocess(
+  (v) => (v === '' || v === undefined ? undefined : v),
+  z.string().url().optional()
+);
+const optionalString = z.preprocess(
+  (v) => (v === '' || v === undefined ? undefined : v),
+  z.string().optional()
+);
+>>>>>>> d258327 (chore: checkpoint Stage 1 and provider integration)
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   PORT: z.coerce.number().default(3000),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
 
+<<<<<<< HEAD
   DATABASE_URL: optionalUrl,
+=======
+  // Required at server boot (see server.ts). Optional here so unit tests and
+  // tooling can import config without a database.
+  DATABASE_URL: optionalUrl,
+  // Stage 1 uses a PostgreSQL-backed job queue. REDIS_URL is accepted for
+  // forward compatibility but intentionally unused.
+>>>>>>> d258327 (chore: checkpoint Stage 1 and provider integration)
   REDIS_URL: optionalUrl,
 
-  HELIUS_API_KEY: z.string().optional(),
-  RUGCHECK_API_KEY: z.string().optional(),
-  COINGECKO_API_KEY: z.string().optional(),
-  GEMINI_API_KEY: z.string().optional(),
-  GEMINI_MODEL: z.string().default('gemini-4-hydrogen'),
+  HELIUS_API_KEY: optionalString,
+  RUGCHECK_API_KEY: optionalString,
+  COINGECKO_API_KEY: optionalString,
+  GEMINI_API_KEY: optionalString,
+  // Empty string in .env must not override the valid default (verified bug:
+  // GEMINI_MODEL= produced model "" → HTTP 404).
+  GEMINI_MODEL: z.preprocess(
+    (v) => (v === '' || v === undefined ? undefined : v),
+    z.string().default('gemini-3.5-flash-lite')
+  ),
 
   RUGCHECK_API_BASE_URL: z.string().url().default('https://api.rugcheck.xyz'),
   COINGECKO_API_BASE_URL: z.string().url().default('https://pro-api.coingecko.com'),
@@ -27,6 +53,18 @@ const envSchema = z.object({
 
   API_RATE_LIMIT_MAX: z.coerce.number().default(100),
   API_RATE_LIMIT_WINDOW: z.coerce.number().default(60000),
+
+  // Background worker (PostgreSQL-backed job queue).
+  JOB_CONCURRENCY: z.coerce.number().int().min(1).max(20).default(2),
+  WORKER_POLL_MS: z.coerce.number().int().min(50).default(1000),
+  JOB_TIMEOUT_MS: z.coerce.number().int().min(10000).default(600000),
+
+  // Telegram integration (optional; backend + web work without it).
+  TELEGRAM_BOT_TOKEN: optionalString,
+  TELEGRAM_BOT_USERNAME: optionalString,
+  TELEGRAM_MODE: z.enum(['polling', 'webhook']).default('polling'),
+  // Shared secret Telegram sends as X-Telegram-Bot-Api-Secret-Token header.
+  TELEGRAM_WEBHOOK_SECRET: optionalString,
 });
 
 export type Env = z.infer<typeof envSchema>;

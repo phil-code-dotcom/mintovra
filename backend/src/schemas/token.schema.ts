@@ -14,7 +14,7 @@ export const tokenOverviewSchema = z.object({
   decimals: z.number().int().optional(),
   supply: z.string().optional(),
   lastScanAt: z.string().datetime().optional(),
-  latestScanStatus: z.enum(['completed', 'partial', 'failed', 'none']).optional(),
+  latestScanStatus: z.enum(['queued', 'collecting', 'analyzing', 'generating_report', 'completed', 'partial', 'failed', 'none']).optional(),
   riskIndicator: z.enum(['low', 'medium', 'high', 'unknown']).optional(),
   dataCompleteness: z.number().min(0).max(1).optional(),
 });
@@ -30,7 +30,7 @@ export type ScanHistoryQuery = z.infer<typeof scanHistoryQuerySchema>;
 
 export const scanHistoryItemSchema = z.object({
   scanId: z.string(),
-  status: z.enum(['completed', 'partial', 'failed']),
+  status: z.enum(['queued', 'collecting', 'analyzing', 'generating_report', 'completed', 'partial', 'failed']),
   depth: z.enum(['quick', 'standard', 'deep']),
   createdAt: z.string().datetime(),
   completedAt: z.string().datetime().optional(),
@@ -71,7 +71,7 @@ export const tokenOverviewJsonSchema = {
     decimals: { type: 'integer' },
     supply: { type: 'string' },
     lastScanAt: { type: 'string', format: 'date-time' },
-    latestScanStatus: { type: 'string', enum: ['completed', 'partial', 'failed', 'none'] },
+    latestScanStatus: { type: 'string', enum: ['queued', 'collecting', 'analyzing', 'generating_report', 'completed', 'partial', 'failed', 'none'] },
     riskIndicator: { type: 'string', enum: ['low', 'medium', 'high', 'unknown'] },
     dataCompleteness: { type: 'number', minimum: 0, maximum: 1 },
   },
@@ -89,7 +89,7 @@ export const scanHistoryItemJsonSchema = {
   type: 'object',
   properties: {
     scanId: { type: 'string' },
-    status: { type: 'string', enum: ['completed', 'partial', 'failed'] },
+    status: { type: 'string', enum: ['queued', 'collecting', 'analyzing', 'generating_report', 'completed', 'partial', 'failed'] },
     depth: { type: 'string', enum: ['quick', 'standard', 'deep'] },
     createdAt: { type: 'string', format: 'date-time' },
     completedAt: { type: 'string', format: 'date-time' },

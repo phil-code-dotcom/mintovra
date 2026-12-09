@@ -4,17 +4,28 @@ import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import sensible from '@fastify/sensible';
 import { getEnv } from './config/env.js';
-import databasePlugin from './plugins/database.js';
-import queuePlugin from './plugins/queue.js';
+import { buildAppContext, type AppContext } from './composition.js';
 import healthRoutes from './routes/health.routes.js';
 import scansRoutes from './routes/scans.routes.js';
 import tokensRoutes from './routes/tokens.routes.js';
 import reportsRoutes from './routes/reports.routes.js';
 import aiRoutes from './routes/ai.routes.js';
-import { toAppError, isAppError, AppError } from './utils/errors.js';
+import telegramRoutes from './routes/telegram.routes.js';
+import { toAppError, isAppError } from './utils/errors.js';
 
-export async function buildApp(): Promise<FastifyInstance> {
+export type { AppContext };
+
+export async function buildApp(contextOverride?: AppContext): Promise<FastifyInstance> {
   const env = getEnv();
+
+  if (!contextOverride && !env.DATABASE_URL) {
+    throw new Error(
+      'DATABASE_URL is not set. Stage 1 requires PostgreSQL: ' +
+      'copy .env.example values, run `docker compose up -d db` (repo root), ' +
+      'then `npm run db:migrate`.'
+    );
+  }
+  const ctx = contextOverride ?? buildAppContext();
 
   const app = Fastify({
     logger: {
@@ -33,6 +44,14 @@ export async function buildApp(): Promise<FastifyInstance> {
     },
   });
 
+  // Composition root: one context for web routes, worker, and Telegram.
+  app.decorate('appContext', ctx);
+  if (!contextOverride) {
+    app.addHook('onClose', async () => {
+      await ctx.close();
+    });
+  }
+
   // Register core plugins
   await app.register(sensible);
   await app.register(helmet, {
@@ -48,10 +67,6 @@ export async function buildApp(): Promise<FastifyInstance> {
     allowList: ['127.0.0.1', '::1'],
     keyGenerator: (request) => request.ip,
   });
-
-  // Register application plugins
-  await app.register(databasePlugin);
-  await app.register(queuePlugin);
 
   // Register error schemas for reuse
   app.addSchema({
@@ -96,6 +111,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   // Register routes
   await app.register(healthRoutes, { prefix: '' });
+  await app.register(telegramRoutes, { prefix: '' });
   await app.register(scansRoutes, { prefix: '/api/v1' });
   await app.register(tokensRoutes, { prefix: '/api/v1' });
   await app.register(reportsRoutes, { prefix: '/api/v1' });

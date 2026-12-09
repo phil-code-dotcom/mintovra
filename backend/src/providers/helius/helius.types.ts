@@ -97,8 +97,9 @@ export interface HeliusAccountTokensResponse {
 
 export interface HeliusTokenMetadataResponse {
   mint: string;
-  name: string;
-  symbol: string;
+  /** Null when DAS metadata lookup fails — never invented. */
+  name: string | null;
+  symbol: string | null;
   decimals: number;
   supply: string;
   is_initialized: boolean;

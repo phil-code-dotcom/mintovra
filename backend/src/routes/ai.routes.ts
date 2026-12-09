@@ -1,8 +1,4 @@
 import { FastifyPluginAsync } from 'fastify';
-import { getEnv } from '../config/env.js';
-import { GeminiExplanationService, reportForExplanationSchema } from '../services/ai-explanation.service.js';
-import { AppError, NotFoundError, ValidationError } from '../utils/errors.js';
-import { getDb } from '../plugins/shared-store.js';
 
 const askQuestionSchema = {
   type: 'object',
@@ -14,7 +10,7 @@ const askQuestionSchema = {
 };
 
 const aiRoutes: FastifyPluginAsync = async (fastify) => {
-  const db = getDb(fastify);
+  const investigation = fastify.appContext.investigation;
 
   fastify.post<{
     Params: { scanId: string };
@@ -32,29 +28,12 @@ const aiRoutes: FastifyPluginAsync = async (fastify) => {
       body: askQuestionSchema,
     },
   }, async (request, reply) => {
-    const env = getEnv();
-    if (!env.GEMINI_API_KEY) {
-      throw new AppError('AI_NOT_CONFIGURED', 'Set GEMINI_API_KEY to enable report questions', 503);
-    }
-
-    const question = request.body.question.trim();
-    if (question.length < 3) {
-      throw new ValidationError('Question must contain at least 3 non-whitespace characters');
-    }
-
-    const storedReport = await db.report.findUnique({ where: { scanId: request.params.scanId } });
-    if (!storedReport) {
-      throw new NotFoundError('Report', request.params.scanId);
-    }
-
-    const reportResult = reportForExplanationSchema.safeParse(storedReport);
-    if (!reportResult.success || reportResult.data.scanId !== request.params.scanId) {
-      throw new AppError('INVALID_REPORT', 'Stored report cannot be used for AI explanations', 500);
-    }
-
-    const service = new GeminiExplanationService(env.GEMINI_API_KEY, env.GEMINI_MODEL);
-    const explanation = await service.answer(reportResult.data, question);
-
+    // Throws AI_NOT_CONFIGURED (503) when no Gemini key is set, REPORT_NOT_READY
+    // (409) while pending — handled by the service + global error handler.
+    const explanation = await investigation.askInvestigationQuestion(
+      request.params.scanId,
+      request.body.question
+    );
     return reply.send(explanation);
   });
 };

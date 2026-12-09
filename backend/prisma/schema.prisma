@@ -1,0 +1,292 @@
+// Pumpfun It — Stage 1 persistent schema.
+// One database serves both interfaces (web + Telegram) through shared
+// application services. See docs/AUDIT_REPORT.md and FORMAL_SPECIFICATION.md.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ScanStatus {
+  queued
+  collecting
+  analyzing
+  generating_report
+  completed
+  partial
+  failed
+}
+
+enum ScanDepth {
+  quick
+  standard
+  deep
+}
+
+enum Visibility {
+  public
+  private
+}
+
+enum RiskIndicator {
+  low
+  medium
+  high
+  unknown
+}
+
+enum Severity {
+  info
+  low
+  medium
+  high
+}
+
+enum ReportStatus {
+  completed
+  partial
+}
+
+enum JobStatus {
+  waiting
+  active
+  completed
+  failed
+}
+
+enum ProviderRunStatus {
+  success
+  error
+  unavailable
+}
+
+enum NotificationStatus {
+  pending
+  sent
+  failed
+}
+
+/// Web user. Created lazily for Telegram identities (see TelegramAccount.userId)
+/// so Telegram works without mandatory web registration.
+model User {
+  id        String   @id @default(cuid())
+  email     String?  @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  scans                  Scan[]
+  telegramAccounts       TelegramAccount[]
+  notificationPreference NotificationPreference?
+}
+
+/// Telegram identity. Keyed by Telegram's numeric user ID (usernames are not
+/// stable or unique and are never used as identity).
+model TelegramAccount {
+  id             String   @id @default(cuid())
+  telegramUserId BigInt   @unique
+  username       String?
+  firstName      String?
+  /// Chat to notify (private chat id). Updated on every seen update.
+  lastChatId     BigInt?
+  /// Optional link to a web User (future account linking).
+  userId         String?
+  user           User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  notifications Notification[]
+
+  @@index([userId])
+}
+
+model NotificationPreference {
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  scanCompleted   Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+/// Token identity row, upserted by mint address. Metadata is enrichment only;
+/// the mint address is the sole identity.
+model Token {
+  id          String   @id @default(cuid())
+  mintAddress String   @unique
+  name        String?
+  symbol      String?
+  decimals    Int?
+  supply      String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  scans Scan[]
+}
+
+/// One investigation. Public id `scanId` (scan_*) is the API identifier and is
+/// preserved from the pre-Stage-1 contract.
+model Scan {
+  id            String           @id @default(cuid())
+  scanId        String           @unique
+  mintAddress   String
+  tokenId       String?
+  token         Token?           @relation(fields: [tokenId], references: [id], onDelete: SetNull)
+  status        ScanStatus       @default(queued)
+  depth         ScanDepth        @default(standard)
+  priority      Boolean          @default(false)
+  /// public = readable by anyone with the scan ID (legacy anonymous web flow).
+  /// private = readable only by ownerUserId (Telegram-originated scans).
+  visibility    Visibility       @default(public)
+  ownerUserId   String?
+  owner         User?            @relation(fields: [ownerUserId], references: [id], onDelete: SetNull)
+  progress      Json?
+  error         Json?
+  /// Denormalized from the report for list/overview efficiency.
+  riskIndicator RiskIndicator?
+  findingCount  Int              @default(0)
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  completedAt   DateTime?
+
+  report        InvestigationReport?
+  findings      ScanFinding[]
+  providerRuns  ProviderRun[]
+  job           Job?
+  notifications Notification[]
+
+  @@index([mintAddress, createdAt])
+  @@index([status, createdAt])
+  @@index([ownerUserId, createdAt])
+  @@index([visibility, createdAt])
+}
+
+model InvestigationReport {
+  id               String        @id @default(cuid())
+  /// Legacy report id: `report_<scanId>`.
+  reportId         String        @unique
+  scanId           String        @unique
+  scan             Scan          @relation(fields: [scanId], references: [scanId], onDelete: Cascade)
+  mintAddress      String
+  status           ReportStatus
+  rulesetVersion   String
+  riskIndicator    RiskIndicator
+  dataCompleteness Float
+  findingCounts    Json
+  coverage         Json
+  generatedAt      DateTime      @default(now())
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  findings ScanFinding[]
+}
+
+model ScanFinding {
+  id          String   @id @default(cuid())
+  scanId      String
+  scan        Scan     @relation(fields: [scanId], references: [scanId], onDelete: Cascade)
+  reportId    String?
+  report      InvestigationReport? @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  code        String
+  category    String
+  severity    Severity
+  confidence  Float
+  title       String
+  description String
+  limitations Json     @default("[]")
+  sourceRefs  Json     @default("[]")
+  observedAt  DateTime
+  createdAt   DateTime @default(now())
+
+  evidence InvestigationEvidence[]
+
+  @@index([scanId, severity])
+  @@index([reportId])
+}
+
+model InvestigationEvidence {
+  id          String      @id @default(cuid())
+  findingId   String
+  finding     ScanFinding @relation(fields: [findingId], references: [id], onDelete: Cascade)
+  type        String
+  source      String
+  identifier  String
+  description String
+  timestamp   DateTime
+  createdAt   DateTime    @default(now())
+
+  @@index([findingId])
+}
+
+/// Provenance: one row per provider collection attempt, success or failure.
+model ProviderRun {
+  id         String            @id @default(cuid())
+  scanId     String
+  scan       Scan              @relation(fields: [scanId], references: [scanId], onDelete: Cascade)
+  provider   String
+  endpoint   String?
+  status     ProviderRunStatus
+  errorCode  String?
+  message    String?
+  durationMs Int?
+  fetchedAt  DateTime          @default(now())
+  createdAt  DateTime          @default(now())
+
+  @@index([scanId, provider])
+}
+
+/// PostgreSQL-backed job queue row. Claimed atomically with
+/// SELECT ... FOR UPDATE SKIP LOCKED (see JobRepository.claimNext).
+model Job {
+  id          String    @id @default(cuid())
+  scanId      String    @unique
+  scan        Scan      @relation(fields: [scanId], references: [scanId], onDelete: Cascade)
+  kind        String    @default("process-scan")
+  status      JobStatus @default(waiting)
+  attempts    Int       @default(0)
+  maxAttempts Int       @default(3)
+  priority    Int       @default(0)
+  payload     Json
+  lockedBy    String?
+  lockedAt    DateTime?
+  runAfter    DateTime  @default(now())
+  lastError   String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([status, runAfter, priority])
+}
+
+/// Idempotency ledger for Telegram updates (webhook redelivery / polling replay).
+model TelegramUpdate {
+  id          String   @id @default(cuid())
+  updateId    BigInt   @unique
+  processedAt DateTime @default(now())
+
+  @@index([processedAt])
+}
+
+/// Notification outbox. Written in the same flow as scan completion, delivered
+/// asynchronously so Telegram failures can never fail an investigation.
+model Notification {
+  id                String             @id @default(cuid())
+  scanId            String
+  scan              Scan               @relation(fields: [scanId], references: [scanId], onDelete: Cascade)
+  telegramAccountId String
+  telegramAccount   TelegramAccount    @relation(fields: [telegramAccountId], references: [id], onDelete: Cascade)
+  chatId            BigInt
+  type              String             @default("scan_completed")
+  status            NotificationStatus @default(pending)
+  attempts          Int                @default(0)
+  lastError         String?
+  lockedAt          DateTime?
+  sentAt            DateTime?
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  @@unique([scanId, type, telegramAccountId])
+  @@index([status, createdAt])
+}

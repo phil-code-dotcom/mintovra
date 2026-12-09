@@ -1,258 +1,412 @@
-import { getDb, getQueue, MockDb, MockQueue } from '../plugins/shared-store.js';
+import { randomUUID } from 'node:crypto';
+import { hostname } from 'node:os';
 import { coingeckoClient } from '../providers/coingecko/coingecko.client.js';
 import { heliusClient } from '../providers/helius/helius.client.js';
 import { rugcheckClient } from '../providers/rugcheck/rugcheck.client.js';
-import { normalizeToken, normalizePools, normalizeTrades, normalizeOHLCV, normalizeHolders } from '../normalizers/token.normalizer.js';
-import { aggregateMarketData, TradeRecord } from '../normalizers/market.normalizer.js';
-import { runAllAnalyzers, AnalysisContext, Finding } from '../analyzers/market.analyzer.js';
+import { normalizeToken, normalizePools, normalizeTrades, normalizeHolders, type NormalizedHolder } from '../normalizers/token.normalizer.js';
+import type { RugCheckTokenReport } from '../providers/rugcheck/rugcheck.types.js';
+import { aggregateMarketData, type TradeRecord } from '../normalizers/market.normalizer.js';
+import { runAllAnalyzers, type AnalysisContext, type CreatorData } from '../analyzers/market.analyzer.js';
 import { generateReport } from '../analyzers/risk-engine/rules.js';
-import { ScanRecord } from '../services/scan.service.js';
-import type { ScanStatus } from '../services/scan.service.js';
+import { getEnv } from '../config/env.js';
+import { isAppError } from '../utils/errors.js';
+import {
+  DEPTH_PROVIDER_COUNTS,
+  type InvestigationService,
+} from '../services/investigation.service.js';
+import type {
+  JobDto, JobRepository, ProviderRunInput, ScanDepthValue,
+} from '../repositories/repository.types.js';
 
-interface ScanJobData {
-  scanId: string;
-  mintAddress: string;
-  depth: 'quick' | 'standard' | 'deep';
+interface WorkerLogger {
+  info: (message: string) => void;
+  warn: (message: string) => void;
+  error: (message: string) => void;
 }
 
+export interface ScanWorkerDeps {
+  investigation: InvestigationService;
+  jobs: JobRepository;
+  concurrency?: number;
+  pollMs?: number;
+  jobTimeoutMs?: number;
+  logger?: WorkerLogger;
+}
+
+function backoffMs(attempt: number): number {
+  return Math.min(1000 * Math.pow(2, Math.max(0, attempt - 1)), 30000);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Persistent scan worker (Stage 1). Jobs live in PostgreSQL and are claimed
+ * atomically (SKIP LOCKED), so restarts resume queued work and two workers
+ * never process the same job. Replaces the previous in-memory loop, which
+ * was never started by the server and reprocessed jobs forever.
+ */
 export class ScanWorker {
-  private db: MockDb;
-  private queue: MockQueue;
+  private readonly concurrency: number;
+  private readonly pollMs: number;
+  private readonly jobTimeoutMs: number;
+  private readonly logger: WorkerLogger;
 
-  constructor() {
-    this.db = getDb({} as any);
-    this.queue = getQueue({} as any);
+  constructor(private readonly deps: ScanWorkerDeps) {
+    this.concurrency = deps.concurrency ?? 2;
+    this.pollMs = deps.pollMs ?? 1000;
+    this.jobTimeoutMs = deps.jobTimeoutMs ?? 600000;
+    this.logger = deps.logger ?? console;
   }
 
-  async processScan(jobData: ScanJobData): Promise<void> {
-    const { scanId, mintAddress, depth } = jobData;
+  async processJob(job: JobDto): Promise<void> {
+    const { scanId, mintAddress, depth } = job.payload;
+    const investigation = this.deps.investigation;
+    this.logger.info(`[Worker] Processing scan ${scanId} for mint ${mintAddress} (depth: ${depth}, attempt ${job.attempts})`);
 
-    console.log(`[Worker] Processing scan ${scanId} for mint ${mintAddress} (depth: ${depth})`);
+    await investigation.updateInvestigationStatus(scanId, 'collecting', {
+      progress: {
+        stage: 'collecting',
+        providersCompleted: 0,
+        providersTotal: DEPTH_PROVIDER_COUNTS[depth],
+      },
+    });
 
-    try {
-      await this.updateScanStatus(scanId, 'collecting');
+    const includeTrades = depth !== 'quick';
+    const includeHolders = depth !== 'quick';
+    const includeOhlcv = depth === 'deep';
 
-      const [
-        tokenResult,
-        poolsResult,
-        tradesResult,
-        ohlcvResult,
-        holdersResult,
-        heliusMetadataResult,
-        rugcheckReportResult,
-      ] = await Promise.allSettled([
-        this.collectCoinGeckoToken(mintAddress),
-        this.collectCoinGeckoPools(mintAddress),
-        this.collectCoinGeckoTrades(mintAddress),
-        this.collectCoinGeckoOHLCV(mintAddress),
-        this.collectCoinGeckoHolders(mintAddress),
-        this.collectHeliusMetadata(mintAddress),
-        this.collectRugCheckReport(mintAddress),
-      ]);
+    // Wave 1: independent collections in parallel. Pools are fetched once
+    // here and reused below (the previous worker re-fetched pools inside the
+    // trades and OHLCV collectors).
+    const wave1 = await Promise.allSettled([
+      coingeckoClient.getTokenByAddress(mintAddress),
+      coingeckoClient.getTokenPools(mintAddress),
+      heliusClient.getTokenMetadata(mintAddress),
+      rugcheckClient.getTokenReport(mintAddress),
+      ...(includeHolders ? [coingeckoClient.getTopHolders(mintAddress, { limit: 100 })] : []),
+    ]);
+    const [tokenResult, poolsResult, heliusResult, rugcheckResult, holdersResult] = wave1;
 
-      await this.updateScanStatus(scanId, 'analyzing');
-
-      const ctx = this.buildAnalysisContext(
-        mintAddress,
-        tokenResult,
-        poolsResult,
-        tradesResult,
-        ohlcvResult,
-        holdersResult,
-        heliusMetadataResult,
-        rugcheckReportResult
-      );
-
-      const findings = runAllAnalyzers(ctx);
-      const report = generateReport(scanId, mintAddress, ctx, findings);
-
-      await this.updateScanStatus(scanId, 'generating_report');
-      await this.persistReport(scanId, report);
-
-      const finalStatus: ScanStatus = report.status === 'completed' ? 'completed' : 'partial';
-      await this.updateScanStatus(scanId, finalStatus);
-
-      console.log(`[Worker] Scan ${scanId} completed with status ${finalStatus}, ${findings.length} findings`);
-
-    } catch (error) {
-      console.error(`[Worker] Scan ${scanId} failed:`, error);
-      await this.updateScanStatus(scanId, 'failed', {
-        error: {
-          code: 'WORKER_ERROR',
-          message: error instanceof Error ? error.message : 'Unknown error',
-        },
-      });
-    }
-  }
-
-  private async collectCoinGeckoToken(mintAddress: string) {
-    return coingeckoClient.getTokenByAddress(mintAddress);
-  }
-
-  private async collectCoinGeckoPools(mintAddress: string) {
-    return coingeckoClient.getTokenPools(mintAddress);
-  }
-
-  private async collectCoinGeckoTrades(mintAddress: string) {
-    const poolsResult = await coingeckoClient.getTokenPools(mintAddress);
-    if (poolsResult.status !== 'success' || !poolsResult.data || poolsResult.data.length === 0) {
-      return { provider: 'coingecko', status: 'unavailable', observedAt: new Date().toISOString(), data: [], requestDurationMs: 0 } as any;
-    }
-
-    const primaryPool = poolsResult.data[0];
-    return coingeckoClient.getPoolTrades(primaryPool.address, { limit: 100 });
-  }
-
-  private async collectCoinGeckoOHLCV(mintAddress: string) {
-    const poolsResult = await coingeckoClient.getTokenPools(mintAddress);
-    if (poolsResult.status !== 'success' || !poolsResult.data || poolsResult.data.length === 0) {
-      return { provider: 'coingecko', status: 'unavailable', observedAt: new Date().toISOString(), data: [], requestDurationMs: 0 } as any;
-    }
-
-    const primaryPool = poolsResult.data[0];
-    return coingeckoClient.getPoolOHLCV(primaryPool.address, '1h', { limit: 100 });
-  }
-
-  private async collectCoinGeckoHolders(mintAddress: string) {
-    return coingeckoClient.getTopHolders(mintAddress, { limit: 100 });
-  }
-
-  private async collectHeliusMetadata(mintAddress: string) {
-    return heliusClient.getTokenMetadata(mintAddress);
-  }
-
-  private async collectRugCheckReport(mintAddress: string) {
-    return rugcheckClient.getTokenReport(mintAddress);
-  }
-
-  private buildAnalysisContext(
-    mintAddress: string,
-    tokenResult: PromiseSettledResult<any>,
-    poolsResult: PromiseSettledResult<any>,
-    tradesResult: PromiseSettledResult<any>,
-    ohlcvResult: PromiseSettledResult<any>,
-    holdersResult: PromiseSettledResult<any>,
-    heliusMetadataResult: PromiseSettledResult<any>,
-    rugcheckReportResult: PromiseSettledResult<any>
-  ): AnalysisContext {
-    const tokenData = tokenResult.status === 'fulfilled' ? tokenResult.value : null;
+    // Wave 2: trades/OHLCV need a pool address from wave 1.
     const poolsData = poolsResult.status === 'fulfilled' ? poolsResult.value : null;
-    const tradesData = tradesResult.status === 'fulfilled' ? tradesResult.value : null;
-    const holdersData = holdersResult.status === 'fulfilled' ? holdersResult.value : null;
-    const heliusData = heliusMetadataResult.status === 'fulfilled' ? heliusMetadataResult.value : null;
-    const rugcheckData = rugcheckReportResult.status === 'fulfilled' ? rugcheckReportResult.value : null;
+    const primaryPool =
+      poolsData?.status === 'success' && poolsData.data?.data?.length
+        ? poolsData.data.data[0]?.attributes
+        : undefined;
 
-    const normalizedToken = tokenData ? normalizeToken(tokenData) : null;
-    const normalizedPools = poolsData ? normalizePools(poolsData) : [];
-    const normalizedTrades = tradesData ? normalizeTrades(tradesData) : [];
-    const normalizedHolders = holdersData ? normalizeHolders(holdersData)?.holders ?? [] : [];
+    const tradesResult = includeTrades
+      ? await Promise.allSettled([
+          primaryPool
+            ? coingeckoClient.getPoolTrades(primaryPool.address, { limit: 100 })
+            : Promise.resolve({
+                provider: 'coingecko' as const,
+                status: 'unavailable' as const,
+                observedAt: new Date().toISOString(),
+                data: { data: [] },
+                requestDurationMs: 0,
+              }),
+        ]).then((r) => r[0])
+      : undefined;
 
-    const marketSnapshot = normalizedToken && normalizedPools.length > 0
-      ? aggregateMarketData(normalizedToken, normalizedPools, normalizedTrades)
+    const ohlcvResult = includeOhlcv
+      ? await Promise.allSettled([
+          primaryPool
+            ? coingeckoClient.getPoolOHLCV(primaryPool.address, '1h', { limit: 100 })
+            : Promise.resolve({
+                provider: 'coingecko' as const,
+                status: 'unavailable' as const,
+                observedAt: new Date().toISOString(),
+                data: { data: { attributes: { ohlcv_list: [] } } },
+                requestDurationMs: 0,
+              }),
+        ]).then((r) => r[0])
+      : undefined;
+
+    // Provider provenance: record every collection, success or failure.
+    const runs: Array<{ provider: string; endpoint: string; result: PromiseSettledResult<unknown> }> = [
+      { provider: 'coingecko', endpoint: 'getTokenByAddress', result: tokenResult },
+      { provider: 'coingecko', endpoint: 'getTokenPools', result: poolsResult },
+      { provider: 'helius', endpoint: 'getTokenMetadata', result: heliusResult },
+      { provider: 'rugcheck', endpoint: 'getTokenReport', result: rugcheckResult },
+      ...(holdersResult ? [{ provider: 'coingecko', endpoint: 'getTopHolders', result: holdersResult }] : []),
+      ...(tradesResult ? [{ provider: 'coingecko', endpoint: 'getPoolTrades', result: tradesResult }] : []),
+      // OHLCV is collected and recorded for provenance; analyzers do not yet
+      // consume it (same as the pre-Stage-1 worker).
+      ...(ohlcvResult ? [{ provider: 'coingecko', endpoint: 'getPoolOHLCV', result: ohlcvResult }] : []),
+    ];
+    let providersCompleted = 0;
+    for (const run of runs) {
+      const input = toProviderRunInput(scanId, run.provider, run.endpoint, run.result);
+      if (input.status === 'success') providersCompleted++;
+      await investigation.recordProviderRun(input).catch(() => undefined);
+    }
+
+    await investigation.updateInvestigationStatus(scanId, 'analyzing', {
+      progress: {
+        stage: 'analyzing',
+        providersCompleted,
+        providersTotal: runs.length,
+      },
+    });
+
+    const ctx = buildAnalysisContext(
+      mintAddress,
+      tokenResult?.status === 'fulfilled' ? tokenResult.value : null,
+      poolsResult.status === 'fulfilled' ? poolsResult.value : null,
+      tradesResult?.status === 'fulfilled' ? tradesResult.value : null,
+      holdersResult?.status === 'fulfilled' ? holdersResult.value : null,
+      heliusResult.status === 'fulfilled' ? heliusResult.value : null,
+      rugcheckResult.status === 'fulfilled' ? rugcheckResult.value : null
+    );
+
+    const findings = runAllAnalyzers(ctx);
+    const report = generateReport(scanId, mintAddress, ctx, findings);
+
+    await investigation.updateInvestigationStatus(scanId, 'generating_report', {
+      progress: {
+        stage: 'generating_report',
+        providersCompleted,
+        providersTotal: runs.length,
+      },
+    });
+
+    const normalizedToken = tokenResult.status === 'fulfilled'
+      ? normalizeToken(tokenResult.value)
       : null;
+    await investigation.persistReport(report, normalizedToken ? {
+      name: normalizedToken.name ?? undefined,
+      symbol: normalizedToken.symbol ?? undefined,
+      decimals: normalizedToken.decimals ?? undefined,
+      supply: normalizedToken.supply ?? undefined,
+    } : undefined);
 
-    const tradeRecords: TradeRecord[] = normalizedTrades.map(t => ({
-      signature: t.signature,
-      mint: t.mint,
-      trader: t.trader,
-      side: t.side,
-      amount: t.amount,
-      amountUsd: t.amountUsd,
-      priceUsd: t.priceUsd,
-      blockTime: t.blockTime,
-      poolAddress: t.poolAddress,
-      source: t.source,
-    }));
+    const finalStatus = report.status === 'completed' ? 'completed' : 'partial';
+    await investigation.updateInvestigationStatus(scanId, finalStatus);
+    this.logger.info(`[Worker] Scan ${scanId} finished: ${finalStatus}, ${findings.length} findings`);
 
-    const tokenControls = heliusData?.status === 'success' && heliusData.data ? {
-      mintAuthority: heliusData.data.mint_authority,
-      freezeAuthority: heliusData.data.freeze_authority,
-      isMintable: !!heliusData.data.mint_authority,
-      isFreezable: !!heliusData.data.freeze_authority,
-      source: 'helius',
-      observedAt: heliusData.observedAt,
-    } : undefined;
-
-    const creatorData = rugcheckData?.status === 'success' && rugcheckData.data ? {
-      creatorAddress: rugcheckData.data.creator.address || null,
-      launchSignature: null,
-      launchTime: null,
-      previousLaunches: [],
-      source: 'rugcheck',
-      observedAt: rugcheckData.observedAt,
-    } : undefined;
-
-    return {
-      mint: mintAddress,
-      marketSnapshot: marketSnapshot ?? undefined,
-      trades: tradeRecords.length > 0 ? tradeRecords : undefined,
-      holders: normalizedHolders.length > 0 ? normalizedHolders : undefined,
-      tokenControls,
-      creatorData,
-      walletRelationships: undefined,
-    };
-  }
-
-  private async updateScanStatus(
-    scanId: string,
-    status: ScanStatus,
-    updates: Partial<ScanRecord> = {}
-  ): Promise<void> {
-    await this.db.scan.update({
-      where: { scanId },
-      data: { status, ...updates },
-    });
-  }
-
-  private async persistReport(scanId: string, report: any): Promise<void> {
-    await this.db.report.create({
-      data: { scanId, ...report },
-    });
-
-    if (report.findings && report.findings.length > 0) {
-      await this.db.finding.createMany({
-        data: report.findings.map((f: Finding) => ({
-          scanId,
-          code: f.code,
-          category: f.category,
-          severity: f.severity,
-          confidence: f.confidence,
-          title: f.title,
-          description: f.description,
-          evidence: f.evidence,
-          limitations: f.limitations,
-          observedAt: f.observedAt,
-          sourceRefs: f.sourceRefs,
-        })),
-      });
+    // Outbox notification: isolated so Telegram setup can never fail a
+    // completed investigation.
+    try {
+      await investigation.queueScanCompletedNotification(scanId);
+    } catch (error) {
+      this.logger.warn(`[Worker] Completion notification queuing failed for ${scanId}: ${msg(error)}`);
     }
   }
-}
 
-export async function runScanWorker(): Promise<void> {
-  const worker = new ScanWorker();
-  const queue = getQueue({} as any);
+  async runLoop(signal: AbortSignal): Promise<void> {
+    const workerId = `worker_${hostname()}_${process.pid}_${randomUUID().slice(0, 8)}`;
+    const inFlight = new Map<string, Promise<void>>();
+    this.logger.info(`[Worker] ${workerId} started (concurrency=${this.concurrency})`);
 
-  console.log('[Worker] Starting scan worker...');
+    while (!signal.aborted) {
+      try {
+        await this.deps.jobs.requeueStale(new Date(Date.now() - this.jobTimeoutMs));
 
-  while (true) {
-    try {
-      const jobs = await queue.getJobs(['waiting', 'active']);
-      const scanJobs = jobs.filter(j => j.name === 'process-scan');
-
-      for (const job of scanJobs) {
-        const data = job.data as ScanJobData;
-        await worker.processScan(data);
+        while (inFlight.size < this.concurrency && !signal.aborted) {
+          const job = await this.deps.jobs.claimNext(workerId);
+          if (!job) break;
+          const task = this.runClaimedJob(job).finally(() => inFlight.delete(job.id));
+          inFlight.set(job.id, task);
+        }
+      } catch (error) {
+        this.logger.error(`[Worker] Loop error: ${msg(error)}`);
       }
 
-      await new Promise(resolve => setTimeout(resolve, 5000));
+      if (inFlight.size > 0) {
+        await Promise.race([...inFlight.values(), sleep(this.pollMs)]);
+      } else {
+        await sleep(this.pollMs);
+      }
+    }
+
+    this.logger.info('[Worker] Shutdown requested, draining in-flight jobs...');
+    await Promise.allSettled(inFlight.values());
+  }
+
+  private async runClaimedJob(job: JobDto): Promise<void> {
+    try {
+      await this.processJob(job);
+      await this.deps.jobs.complete(job.id);
     } catch (error) {
-      console.error('[Worker] Error in worker loop:', error);
-      await new Promise(resolve => setTimeout(resolve, 10000));
+      if (isAppError(error) && error.code === 'INVALID_TRANSITION') {
+        // Scan already reached a terminal state (e.g. duplicate delivery);
+        // the job's work is effectively done.
+        this.logger.warn(`[Worker] Job ${job.id}: scan already terminal, completing job`);
+        await this.deps.jobs.complete(job.id).catch(() => undefined);
+        return;
+      }
+      const message = msg(error);
+      const outcome = await this.deps.jobs.fail(job.id, message, backoffMs(job.attempts));
+      this.logger.error(`[Worker] Job ${job.id} failed (attempt ${job.attempts}/${job.maxAttempts}): ${message} -> ${outcome}`);
+      if (outcome === 'failed') {
+        await this.deps.investigation
+          .updateInvestigationStatus(job.scanId, 'failed', {
+            error: { code: 'WORKER_ERROR', message },
+          })
+          .catch(() => undefined);
+      }
     }
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-  runScanWorker().catch(console.error);
+type ProviderResultLike = {
+  status: 'success' | 'unavailable' | 'error';
+  errorCode?: string;
+  message?: string;
+  requestDurationMs?: number;
+};
+
+function toProviderRunInput(
+  scanId: string,
+  provider: string,
+  endpoint: string,
+  result: PromiseSettledResult<unknown>
+): ProviderRunInput {
+  if (result.status === 'rejected') {
+    return {
+      scanId, provider, endpoint, status: 'error',
+      errorCode: 'UNHANDLED', message: msg(result.reason).slice(0, 500),
+    };
+  }
+  const value = result.value as ProviderResultLike | undefined;
+  return {
+    scanId,
+    provider,
+    endpoint,
+    status: value?.status ?? 'error',
+    errorCode: value?.errorCode,
+    message: value?.message,
+    durationMs: value?.requestDurationMs,
+  };
+}
+
+function msg(error: unknown): string {
+  return error instanceof Error ? error.message : 'Unknown error';
+}
+
+/**
+ * RugCheck's current API returns `creator` as a plain address string
+ * (verified live). Accept the legacy object form defensively without
+ * inventing launch history the API does not provide.
+ */
+export function toCreatorData(
+  rugcheckData: Awaited<ReturnType<typeof rugcheckClient.getTokenReport>> | null
+): CreatorData | undefined {
+  if (rugcheckData?.status !== 'success' || !rugcheckData.data) return undefined;
+  const creator: unknown = rugcheckData.data.creator;
+  const creatorAddress =
+    typeof creator === 'string' && creator
+      ? creator
+      : ((creator as { address?: string } | null)?.address ?? null);
+  if (!creatorAddress) return undefined;
+  return {
+    creatorAddress,
+    launchSignature: null,
+    launchTime: null,
+    previousLaunches: [],
+    source: 'rugcheck',
+    observedAt: rugcheckData.observedAt,
+  };
+}
+
+/**
+ * Maps RugCheck topHolders to NormalizedHolder[] for holder analysis.
+ * `isContract` is unknown from this source and left false (no claim made).
+ */
+export function toRugCheckHolders(
+  report: RugCheckTokenReport | null | undefined
+): NormalizedHolder[] {
+  if (!report?.topHolders?.length) return [];
+  return report.topHolders.map((h, i) => ({
+    wallet: h.address,
+    tokenAccount: h.owner ?? h.address,
+    amount: h.uiAmountString ?? String(h.amount ?? ''),
+    percentage: h.pct,
+    rank: i + 1,
+    isContract: false,
+    source: 'rugcheck',
+  }));
+}
+
+function buildAnalysisContext(
+  mintAddress: string,
+  tokenData: Awaited<ReturnType<typeof coingeckoClient.getTokenByAddress>> | null,
+  poolsData: Awaited<ReturnType<typeof coingeckoClient.getTokenPools>> | null,
+  tradesData: Awaited<ReturnType<typeof coingeckoClient.getPoolTrades>> | null,
+  holdersData: Awaited<ReturnType<typeof coingeckoClient.getTopHolders>> | null,
+  heliusData: Awaited<ReturnType<typeof heliusClient.getTokenMetadata>> | null,
+  rugcheckData: Awaited<ReturnType<typeof rugcheckClient.getTokenReport>> | null
+): AnalysisContext {
+  const normalizedToken = tokenData ? normalizeToken(tokenData) : null;
+  const normalizedPools = poolsData ? normalizePools(poolsData) : [];
+  const primaryPoolAddress = poolsData?.status === 'success'
+    ? poolsData.data?.data?.[0]?.attributes?.address ?? ''
+    : '';
+  const normalizedTrades = tradesData ? normalizeTrades(tradesData, primaryPoolAddress) : [];
+  const coinGeckoHolders = holdersData ? normalizeHolders(holdersData)?.holders ?? [] : [];
+  // CoinGecko holders is Analyst-plan-gated (401 on Demo, verified live);
+  // fall back to RugCheck topHolders so holder evidence still reaches analysis.
+  const normalizedHolders = coinGeckoHolders.length > 0
+    ? coinGeckoHolders
+    : toRugCheckHolders(rugcheckData?.status === 'success' ? rugcheckData.data : null);
+
+  const marketSnapshot = normalizedToken && normalizedPools.length > 0
+    ? aggregateMarketData(normalizedToken, normalizedPools, normalizedTrades)
+    : null;
+
+  const tradeRecords: TradeRecord[] = normalizedTrades.map((t) => ({
+    signature: t.signature,
+    mint: t.mint,
+    trader: t.trader,
+    side: t.side,
+    amount: t.amount,
+    amountUsd: t.amountUsd,
+    priceUsd: t.priceUsd,
+    blockTime: t.blockTime,
+    poolAddress: t.poolAddress,
+    source: t.source,
+  }));
+
+  const tokenControls = heliusData?.status === 'success' && heliusData.data ? {
+    mintAuthority: heliusData.data.mint_authority,
+    freezeAuthority: heliusData.data.freeze_authority,
+    isMintable: !!heliusData.data.mint_authority,
+    isFreezable: !!heliusData.data.freeze_authority,
+    source: 'helius',
+    observedAt: heliusData.observedAt,
+  } : undefined;
+
+  const creatorData = toCreatorData(rugcheckData);
+
+  return {
+    mint: mintAddress,
+    marketSnapshot: marketSnapshot ?? undefined,
+    trades: tradeRecords.length > 0 ? tradeRecords : undefined,
+    holders: normalizedHolders.length > 0 ? normalizedHolders : undefined,
+    tokenControls,
+    creatorData,
+    walletRelationships: undefined,
+  };
+}
+
+export type { ScanDepthValue };
+
+// Standalone entry: `npm run worker` — runs the loop in its own process.
+const isMain = process.argv[1] && import.meta.url === `file://${process.argv[1]}`;
+if (isMain) {
+  const { buildAppContext } = await import('../composition.js');
+  const env = getEnv();
+  if (!env.DATABASE_URL) {
+    throw new Error('DATABASE_URL is required to run the scan worker');
+  }
+  const ctx = buildAppContext();
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+  const worker = new ScanWorker(ctx.workerDeps);
+  await worker.runLoop(controller.signal);
+  await ctx.close();
 }

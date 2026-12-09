@@ -1,109 +1,122 @@
-export interface CoinGeckoTokenResponse {
-  id: string;
-  symbol: string;
-  name: string;
-  platforms: Record<string, string>;
-  market_cap_rank?: number;
-  market_data?: {
-    current_price: Record<string, number>;
-    market_cap: Record<string, number>;
-    total_volume: Record<string, number>;
-    circulating_supply?: number;
-    total_supply?: number;
-    max_supply?: number;
-    ath: Record<string, number>;
-    atl: Record<string, number>;
-    price_change_percentage_24h?: number;
-    price_change_percentage_7d?: number;
-  };
-  community_data?: {
-    twitter_followers?: number;
-    reddit_subscribers?: number;
-  };
-  developer_data?: {
-    forks?: number;
-    stars?: number;
-    subscribers?: number;
-    total_issues?: number;
-    closed_issues?: number;
-    pull_requests_merged?: number;
-    commit_count_4_weeks?: number;
-  };
-  last_updated: string;
-}
+// CoinGecko Onchain API types — verified live against the Demo API
+// (2026-12-08, BONK). Responses use a { data: { attributes } } envelope
+// with string-encoded numbers, NOT the legacy flat /coins shape.
 
-export interface CoinGeckoPoolResponse {
+export interface CoinGeckoTokenAttributes {
   address: string;
   name: string;
-  base_token: {
-    address: string;
-    symbol: string;
-    name: string;
-    decimals: number;
-  };
-  quote_token: {
-    address: string;
-    symbol: string;
-    name: string;
-    decimals: number;
-  };
-  reserve_usd: number;
-  volume_usd: {
-    h24: number;
-    h1: number;
-    h6: number;
-    h12: number;
-  };
-  price_change_percentage: {
-    h1: number;
-    h6: number;
-    h12: number;
-    h24: number;
-  };
-  dex: string;
-  network: string;
-  created_at: string;
+  symbol: string;
+  decimals: number;
+  image_url?: string;
+  coingecko_coin_id?: string;
+  total_supply?: string;
+  normalized_total_supply?: string;
+  price_usd?: string;
+  fdv_usd?: string;
+  total_reserve_in_usd?: string;
+  market_cap_usd?: string;
+  volume_usd?: { h24?: string | number };
 }
 
-export interface CoinGeckoTradeResponse {
-  tx_hash: string;
-  block_number: number;
+export interface CoinGeckoTokenResponse {
+  data: {
+    id: string;
+    type: string;
+    attributes: CoinGeckoTokenAttributes;
+  };
+}
+
+export interface CoinGeckoPoolAttributes {
+  address: string;
+  name: string;
+  pool_created_at?: string;
+  reserve_in_usd?: string;
+  base_token_price_usd?: string;
+  token_price_usd?: string;
+  fdv_usd?: string;
+  market_cap_usd?: string;
+  volume_usd?: Partial<Record<'m5' | 'm15' | 'm30' | 'h1' | 'h6' | 'h12' | 'h24', string | number>>;
+  price_change_percentage?: Partial<Record<'m5' | 'm15' | 'm30' | 'h1' | 'h6' | 'h12' | 'h24', string | number>>;
+}
+
+export interface CoinGeckoPoolItem {
+  id: string;
+  type: string;
+  attributes: CoinGeckoPoolAttributes;
+  relationships?: {
+    base_token?: { data?: { id: string } };
+    quote_token?: { data?: { id: string } };
+    dex?: { data?: { id: string } };
+  };
+}
+
+export interface CoinGeckoPoolsResponse {
+  data: CoinGeckoPoolItem[];
+}
+
+export interface CoinGeckoTradeAttributes {
+  block_number?: number;
   block_timestamp: string;
-  from_address: string;
-  to_address: string;
-  token_address: string;
-  token_symbol: string;
-  token_decimals: number;
-  amount: string;
-  amount_usd: number;
-  price_usd: number;
-  side: 'buy' | 'sell';
-  pool_address: string;
+  tx_hash: string;
+  tx_from_address: string;
+  kind: string;
+  from_token_address: string;
+  to_token_address: string;
+  from_token_amount: string;
+  to_token_amount: string;
+  price_from_in_usd?: string;
+  price_to_in_usd?: string;
+  volume_in_usd?: string;
+}
+
+export interface CoinGeckoTradeItem {
+  id: string;
+  type: string;
+  attributes: CoinGeckoTradeAttributes;
+}
+
+export interface CoinGeckoTradesResponse {
+  data: CoinGeckoTradeItem[];
 }
 
 export interface CoinGeckoOHLCVResponse {
-  timestamp: number;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  volume: number;
+  data: {
+    attributes: {
+      // [timestampSeconds, open, high, low, close, volume]
+      ohlcv_list: Array<[number, string | number, string | number, string | number, string | number, string | number]>;
+    };
+  };
 }
 
+// Holders is Analyst-plan-gated on CoinGecko (401 on Demo — verified live
+// 2026-12-08). Types support both the legacy flat shape and an
+// envelope/item shape defensively; the worker falls back to RugCheck
+// topHolders when this endpoint is unavailable.
 export interface CoinGeckoHolderResponse {
   address: string;
   amount: string;
   percentage: number;
-  rank: number;
-  token_address: string;
-  is_contract: boolean;
+  rank?: number;
+  token_address?: string;
+  is_contract?: boolean;
+}
+
+export interface CoinGeckoHoldersEnvelopeItem {
+  id?: string;
+  type?: string;
+  attributes?: {
+    address?: string;
+    amount?: string | number;
+    percentage?: number;
+    is_contract?: boolean;
+  };
 }
 
 export interface CoinGeckoTopHoldersResponse {
-  token_address: string;
-  holders: CoinGeckoHolderResponse[];
-  total_holders: number;
-  updated_at: string;
+  token_address?: string;
+  holders?: CoinGeckoHolderResponse[];
+  total_holders?: number;
+  data?: CoinGeckoHoldersEnvelopeItem[];
 }
 
 export interface ProviderResult<T> {
@@ -117,7 +130,7 @@ export interface ProviderResult<T> {
 }
 
 export type CoinGeckoTokenResult = ProviderResult<CoinGeckoTokenResponse>;
-export type CoinGeckoPoolsResult = ProviderResult<CoinGeckoPoolResponse[]>;
-export type CoinGeckoTradesResult = ProviderResult<CoinGeckoTradeResponse[]>;
-export type CoinGeckoOHLCVResult = ProviderResult<CoinGeckoOHLCVResponse[]>;
+export type CoinGeckoPoolsResult = ProviderResult<CoinGeckoPoolsResponse>;
+export type CoinGeckoTradesResult = ProviderResult<CoinGeckoTradesResponse>;
+export type CoinGeckoOHLCVResult = ProviderResult<CoinGeckoOHLCVResponse>;
 export type CoinGeckoHoldersResult = ProviderResult<CoinGeckoTopHoldersResponse>;
