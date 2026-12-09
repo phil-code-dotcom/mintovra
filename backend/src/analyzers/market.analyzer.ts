@@ -149,7 +149,7 @@ export function analyzeMarket(ctx: AnalysisContext): Finding[] {
         0.75,
         'High trader concentration',
         `Only ${tradeStats.uniqueTraders} unique traders generated ${tradeStats.totalTrades} trades.`,
-        [{ type: 'trade', source: 'coingecko', identifier: 'trade_stats', description: `${tradeStats.uniqueTraders} traders, ${tradeStats.totalTrades} trades`, timestamp: ctx.trades[0]?.blockTime ?? new Date().toISOString() }],
+        [{ type: 'trade', source: ctx.trades[0]?.source ?? 'coingecko', identifier: 'trade_stats', description: `${tradeStats.uniqueTraders} traders, ${tradeStats.totalTrades} trades`, timestamp: ctx.trades[0]?.blockTime ?? new Date().toISOString() }],
         ['Low trader count is common for new tokens.', 'Concentration does not prove wash trading.'],
         ctx.mint
       ));
@@ -163,7 +163,7 @@ export function analyzeMarket(ctx: AnalysisContext): Finding[] {
         0.8,
         'Single trader dominates volume',
         `Top trader accounts for ${(tradeStats.traderConcentration * 100).toFixed(1)}% of total volume.`,
-        [{ type: 'trade', source: 'coingecko', identifier: 'trader_concentration', description: `Top trader: ${(tradeStats.traderConcentration * 100).toFixed(1)}% of volume`, timestamp: ctx.trades[0]?.blockTime ?? new Date().toISOString() }],
+        [{ type: 'trade', source: ctx.trades[0]?.source ?? 'coingecko', identifier: 'trader_concentration', description: `Top trader: ${(tradeStats.traderConcentration * 100).toFixed(1)}% of volume`, timestamp: ctx.trades[0]?.blockTime ?? new Date().toISOString() }],
         ['Dominance may indicate a single entity controlling the market.', 'Could be a market maker providing liquidity.'],
         ctx.mint
       ));
@@ -206,7 +206,7 @@ export function analyzeHolders(ctx: AnalysisContext): Finding[] {
       0.85,
       'Extreme holder concentration',
       `Top holder owns ${top1Percentage.toFixed(1)}% of supply.`,
-      [{ type: 'holder', source: 'coingecko', identifier: 'top_holder', description: `Top holder: ${top1Percentage.toFixed(1)}%`, timestamp: new Date().toISOString() }],
+      [{ type: 'holder', source: topHolder.source, identifier: 'top_holder', description: `Top holder: ${top1Percentage.toFixed(1)}%`, timestamp: new Date().toISOString() }],
       ['Concentration at token account level, not necessarily owner level.', 'May be a pool or exchange address.'],
       ctx.mint
     ));
@@ -218,7 +218,7 @@ export function analyzeHolders(ctx: AnalysisContext): Finding[] {
       0.75,
       'High holder concentration',
       `Top holder owns ${top1Percentage.toFixed(1)}% of supply.`,
-      [{ type: 'holder', source: 'coingecko', identifier: 'top_holder', description: `Top holder: ${top1Percentage.toFixed(1)}%`, timestamp: new Date().toISOString() }],
+      [{ type: 'holder', source: topHolder.source, identifier: 'top_holder', description: `Top holder: ${top1Percentage.toFixed(1)}%`, timestamp: new Date().toISOString() }],
       ['Concentration at token account level, not necessarily owner level.', 'May be a pool or exchange address.'],
       ctx.mint
     ));
@@ -232,7 +232,7 @@ export function analyzeHolders(ctx: AnalysisContext): Finding[] {
       0.8,
       'Top 10 holders control majority',
       `Top 10 holders control ${top10Percentage.toFixed(1)}% of supply.`,
-      [{ type: 'holder', source: 'coingecko', identifier: 'top10_holders', description: `Top 10: ${top10Percentage.toFixed(1)}%`, timestamp: new Date().toISOString() }],
+      [{ type: 'holder', source: top10Holders[0]?.source ?? 'coingecko', identifier: 'top10_holders', description: `Top 10: ${top10Percentage.toFixed(1)}%`, timestamp: new Date().toISOString() }],
       ['Concentration at token account level.', 'Pool and exchange addresses may be included.'],
       ctx.mint
     ));
@@ -248,7 +248,7 @@ export function analyzeHolders(ctx: AnalysisContext): Finding[] {
       0.9,
       'Contract addresses hold tokens',
       `${contractHolders.length} contract addresses hold ${contractPercentage.toFixed(1)}% of supply.`,
-      contractHolders.map(h => ({ type: 'holder', source: 'coingecko', identifier: 'contract_holder', description: `Contract ${h.wallet}: ${h.percentage.toFixed(2)}%`, timestamp: new Date().toISOString() })),
+      contractHolders.map(h => ({ type: 'holder', source: h.source, identifier: 'contract_holder', description: `Contract ${h.wallet}: ${h.percentage.toFixed(2)}%`, timestamp: new Date().toISOString() })),
       ['Contract holders are typically pools, bridges, or programs.', 'Not inherently suspicious.'],
       ctx.mint
     ));

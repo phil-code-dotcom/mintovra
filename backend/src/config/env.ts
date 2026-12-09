@@ -1,12 +1,6 @@
 import 'dotenv/config';
 import { z } from 'zod';
 
-<<<<<<< HEAD
-const optionalUrl = z.preprocess(
-  (value) => value === '' ? undefined : value,
-  z.string().url().optional()
-);
-=======
 // Empty string in .env (e.g. `DATABASE_URL=`) must behave as "unset",
 // otherwise Zod URL validation crashes the process at boot (audit finding).
 const optionalUrl = z.preprocess(
@@ -17,22 +11,17 @@ const optionalString = z.preprocess(
   (v) => (v === '' || v === undefined ? undefined : v),
   z.string().optional()
 );
->>>>>>> d258327 (chore: checkpoint Stage 1 and provider integration)
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   PORT: z.coerce.number().default(3000),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
 
-<<<<<<< HEAD
-  DATABASE_URL: optionalUrl,
-=======
   // Required at server boot (see server.ts). Optional here so unit tests and
   // tooling can import config without a database.
   DATABASE_URL: optionalUrl,
   // Stage 1 uses a PostgreSQL-backed job queue. REDIS_URL is accepted for
   // forward compatibility but intentionally unused.
->>>>>>> d258327 (chore: checkpoint Stage 1 and provider integration)
   REDIS_URL: optionalUrl,
 
   HELIUS_API_KEY: optionalString,

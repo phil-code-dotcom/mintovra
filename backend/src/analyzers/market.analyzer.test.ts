@@ -38,4 +38,22 @@ describe('analyzers (determinism + unavailable-data honesty)', () => {
     expect(calculateRiskIndicator([{ ...base, code: 'X', severity: 'info' }])).toBe('low');
     expect(calculateRiskIndicator([{ ...base, code: 'Y', severity: 'high' }])).toBe('high');
   });
+
+  it('attributes RugCheck fallback holders to RugCheck', () => {
+    const findings = runAllAnalyzers({
+      mint: MINT,
+      holders: [{
+        wallet: 'holder1',
+        tokenAccount: 'holder1',
+        amount: '100',
+        percentage: 33,
+        rank: 1,
+        isContract: false,
+        source: 'rugcheck',
+      }],
+    });
+
+    const holderFinding = findings.find((finding) => finding.code === 'HOLDER_CONCENTRATION_HIGH');
+    expect(holderFinding?.evidence[0]?.source).toBe('rugcheck');
+  });
 });

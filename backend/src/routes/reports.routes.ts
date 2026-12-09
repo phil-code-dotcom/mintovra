@@ -50,7 +50,19 @@ const reportsRoutes: FastifyPluginAsync = async (fastify) => {
                   confidence: { type: 'number', minimum: 0, maximum: 1 },
                   title: { type: 'string' },
                   description: { type: 'string' },
-                  evidence: { type: 'array', items: { type: 'object' } },
+                  evidence: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        type: { type: 'string' },
+                        source: { type: 'string' },
+                        identifier: { type: 'string' },
+                        description: { type: 'string' },
+                        timestamp: { type: 'string', format: 'date-time' },
+                      },
+                    },
+                  },
                   limitations: { type: 'array', items: { type: 'string' } },
                   observedAt: { type: 'string', format: 'date-time' },
                   sourceRefs: { type: 'array', items: { type: 'string' } },

@@ -24,20 +24,16 @@ export class RugCheckClient {
     this.config = {
       baseUrl: config?.baseUrl ?? env.RUGCHECK_API_BASE_URL ?? 'https://api.rugcheck.xyz',
       apiKey: config?.apiKey ?? env.RUGCHECK_API_KEY,
-      timeoutMs: config?.timeoutMs ?? 10000,
+      timeoutMs: config?.timeoutMs ?? 20000,
       maxRetries: config?.maxRetries ?? 3,
     };
   }
 
   private getHeaders(): Record<string, string> {
-    const headers: Record<string, string> = {
+    return {
       'Accept': 'application/json',
       'Content-Type': 'application/json',
     };
-    if (this.config.apiKey) {
-      headers['Authorization'] = `Bearer ${this.config.apiKey}`;
-    }
-    return headers;
   }
 
   private async request<T>(endpoint: string): Promise<T> {
