@@ -1,10 +1,12 @@
 import { FastifyRequest, FastifyReply } from 'fastify';
-import { ScanService } from '../services/scan.service.js';
+import {
+  InvestigationService,
+  toScanResponse,
+} from '../services/investigation.service.js';
 import { CreateScanRequest, ScanListQuery } from '../schemas/scan.schema.js';
-import { ValidationError } from '../utils/errors.js';
 
 export class ScansController {
-  constructor(private readonly scanService: ScanService) {}
+  constructor(private readonly investigation: InvestigationService) {}
 
   async createScan(
     request: FastifyRequest<{ Body: CreateScanRequest }>,
@@ -12,7 +14,7 @@ export class ScansController {
   ): Promise<void> {
     const { mintAddress, depth = 'standard', priority = false } = request.body;
 
-    const scan = await this.scanService.createScan({
+    const scan = await this.investigation.createInvestigation({
       mintAddress,
       depth,
       priority,
@@ -32,18 +34,15 @@ export class ScansController {
   ): Promise<void> {
     const { scanId } = request.params;
 
-    const scan = await this.scanService.getScan(scanId);
-    const response = this.scanService['toResponse'](scan);
-
-    return reply.send(response);
+    const scan = await this.investigation.getInvestigation(scanId);
+    return reply.send(toScanResponse(scan));
   }
 
   async listScans(
     request: FastifyRequest<{ Querystring: ScanListQuery }>,
     reply: FastifyReply
   ): Promise<void> {
-    const query = request.query;
-    const result = await this.scanService.listScans(query);
+    const result = await this.investigation.listInvestigations(request.query);
     return reply.send(result);
   }
 }

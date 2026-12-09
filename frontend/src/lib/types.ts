@@ -96,3 +96,18 @@ export const reportSchema = z.object({
 })
 
 export type Report = z.infer<typeof reportSchema>
+
+export const reportExplanationSchema = z.object({
+  scanId: z.string(),
+  mintAddress: z.string(),
+  answer: z.string(),
+  citations: z.array(z.object({
+    code: z.string(),
+    severity: z.enum(['info', 'low', 'medium', 'high']),
+    title: z.string(),
+    evidence: z.array(z.record(z.string(), z.unknown())),
+    limitations: z.array(z.string()),
+  })),
+})
+
+export type ReportExplanation = z.infer<typeof reportExplanationSchema>

@@ -1,7 +1,7 @@
 import {
   CoinGeckoTokenResponse,
-  CoinGeckoPoolResponse,
-  CoinGeckoTradeResponse,
+  CoinGeckoPoolsResponse,
+  CoinGeckoTradesResponse,
   CoinGeckoOHLCVResponse,
   CoinGeckoTopHoldersResponse,
   ProviderResult,
@@ -73,7 +73,7 @@ export interface NormalizedHolder {
   percentage: number;
   rank: number;
   isContract: boolean;
-  source: 'coingecko';
+  source: string;
 }
 
 export interface NormalizedHolders {
@@ -84,81 +84,116 @@ export interface NormalizedHolders {
   source: 'coingecko';
 }
 
+function num(value: string | number | undefined | null): number | null {
+  if (value === undefined || value === null) return null;
+  const n = typeof value === 'number' ? value : Number.parseFloat(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function num0(value: string | number | undefined | null): number {
+  return num(value) ?? 0;
+}
+
+function stripSolanaPrefix(id: string | undefined): string {
+  return id ? id.replace(/^solana_/, '') : '';
+}
+
+/**
+ * Maps the current Onchain API token envelope
+ * ({ data: { attributes: { price_usd: "0.00000189", … } } })
+ * to NormalizedToken. Missing attributes yield null fields, never invented data.
+ */
 export function normalizeToken(result: ProviderResult<CoinGeckoTokenResponse>): NormalizedToken | null {
-  if (result.status !== 'success' || !result.data) return null;
+  const attrs = result.status === 'success' ? result.data?.data?.attributes : undefined;
+  if (!attrs) return null;
 
-  const data = result.data;
-  const marketData = data.market_data;
-
+  const marketCap = num(attrs.market_cap_usd);
   return {
-    mint: data.platforms?.solana ?? '',
-    name: data.name ?? null,
-    symbol: data.symbol?.toUpperCase() ?? null,
-    decimals: null,
-    supply: marketData?.circulating_supply?.toString() ?? null,
-    marketCapUsd: marketData?.market_cap?.usd ?? null,
-    fdvUsd: marketData?.market_cap?.usd ?? null,
-    priceUsd: marketData?.current_price?.usd ?? null,
-    volume24hUsd: marketData?.total_volume?.usd ?? null,
-    priceChange24h: marketData?.price_change_percentage_24h ?? null,
+    mint: attrs.address ?? '',
+    name: attrs.name ?? null,
+    symbol: attrs.symbol?.toUpperCase() ?? null,
+    decimals: attrs.decimals ?? null,
+    supply: attrs.total_supply ?? null,
+    marketCapUsd: marketCap,
+    fdvUsd: num(attrs.fdv_usd) ?? marketCap,
+    priceUsd: num(attrs.price_usd),
+    volume24hUsd: num(attrs.volume_usd?.h24),
+    priceChange24h: null,
     lastUpdated: result.observedAt,
     source: 'coingecko',
-    coingeckoId: data.id,
+    coingeckoId: attrs.coingecko_coin_id ?? null,
   };
 }
 
-export function normalizePools(result: ProviderResult<CoinGeckoPoolResponse[]>): NormalizedPool[] {
-  if (result.status !== 'success' || !result.data) return [];
+export function normalizePools(result: ProviderResult<CoinGeckoPoolsResponse>): NormalizedPool[] {
+  if (result.status !== 'success' || !result.data?.data) return [];
 
-  return result.data.map(pool => ({
-    poolAddress: pool.address,
-    mint: pool.base_token.address,
-    dex: pool.dex,
-    name: pool.name,
-    baseMint: pool.base_token.address,
-    quoteMint: pool.quote_token.address,
-    liquidityUsd: pool.reserve_usd,
-    volume24hUsd: pool.volume_usd?.h24 ?? 0,
-    volume1hUsd: pool.volume_usd?.h1 ?? 0,
-    volume6hUsd: pool.volume_usd?.h6 ?? 0,
-    volume12hUsd: pool.volume_usd?.h12 ?? 0,
-    priceChange1h: pool.price_change_percentage?.h1 ?? 0,
-    priceChange6h: pool.price_change_percentage?.h6 ?? 0,
-    priceChange12h: pool.price_change_percentage?.h12 ?? 0,
-    priceChange24h: pool.price_change_percentage?.h24 ?? 0,
-    createdAt: pool.created_at,
-    source: 'coingecko',
-  }));
+  return result.data.data.map((item) => {
+    const attrs = item.attributes;
+    const volume = attrs.volume_usd ?? {};
+    const changes = attrs.price_change_percentage ?? {};
+    return {
+      poolAddress: attrs.address,
+      mint: stripSolanaPrefix(item.relationships?.base_token?.data?.id),
+      dex: item.relationships?.dex?.data?.id ?? '',
+      name: attrs.name,
+      baseMint: stripSolanaPrefix(item.relationships?.base_token?.data?.id),
+      quoteMint: stripSolanaPrefix(item.relationships?.quote_token?.data?.id),
+      liquidityUsd: num0(attrs.reserve_in_usd),
+      volume24hUsd: num0(volume.h24),
+      volume1hUsd: num0(volume.h1),
+      volume6hUsd: num0(volume.h6),
+      volume12hUsd: num0(volume.h12),
+      priceChange1h: num0(changes.h1),
+      priceChange6h: num0(changes.h6),
+      priceChange12h: num0(changes.h12),
+      priceChange24h: num0(changes.h24),
+      createdAt: attrs.pool_created_at ?? '',
+      source: 'coingecko' as const,
+    };
+  });
 }
 
-export function normalizeTrades(result: ProviderResult<CoinGeckoTradeResponse[]>): NormalizedTrade[] {
-  if (result.status !== 'success' || !result.data) return [];
+export function normalizeTrades(
+  result: ProviderResult<CoinGeckoTradesResponse>,
+  poolAddress = ''
+): NormalizedTrade[] {
+  if (result.status !== 'success' || !result.data?.data) return [];
 
-  return result.data.map(trade => ({
-    signature: trade.tx_hash,
-    mint: trade.token_address,
-    trader: trade.from_address,
-    side: trade.side,
-    amount: trade.amount,
-    amountUsd: trade.amount_usd,
-    priceUsd: trade.price_usd,
-    blockTime: trade.block_timestamp,
-    poolAddress: trade.pool_address,
-    source: 'coingecko',
-  }));
+  const trades: NormalizedTrade[] = [];
+  for (const item of result.data.data) {
+    const a = item.attributes;
+    if (!a || (a.kind !== 'buy' && a.kind !== 'sell')) continue;
+    const isBuy = a.kind === 'buy';
+    trades.push({
+      signature: a.tx_hash,
+      mint: isBuy ? a.to_token_address : a.from_token_address,
+      trader: a.tx_from_address,
+      side: a.kind,
+      amount: String(isBuy ? a.to_token_amount : a.from_token_amount),
+      amountUsd: num0(a.volume_in_usd),
+      priceUsd: num0(isBuy ? a.price_to_in_usd : a.price_from_in_usd),
+      blockTime: a.block_timestamp,
+      poolAddress,
+      source: 'coingecko',
+    });
+  }
+  return trades;
 }
 
-export function normalizeOHLCV(result: ProviderResult<CoinGeckoOHLCVResponse[]>): NormalizedOHLCV[] {
-  if (result.status !== 'success' || !result.data) return [];
+export function normalizeOHLCV(result: ProviderResult<CoinGeckoOHLCVResponse>): NormalizedOHLCV[] {
+  if (result.status !== 'success') return [];
+  const list = result.data?.data?.attributes?.ohlcv_list;
+  if (!Array.isArray(list)) return [];
 
-  return result.data.map(candle => ({
-    timestamp: new Date(candle.timestamp).toISOString(),
-    open: candle.open,
-    high: candle.high,
-    low: candle.low,
-    close: candle.close,
-    volume: candle.volume,
-    source: 'coingecko',
+  return list.map(([timestamp, open, high, low, close, volume]) => ({
+    timestamp: new Date(Number(timestamp) * 1000).toISOString(),
+    open: num0(open),
+    high: num0(high),
+    low: num0(low),
+    close: num0(close),
+    volume: num0(volume),
+    source: 'coingecko' as const,
   }));
 }
 
@@ -167,19 +202,50 @@ export function normalizeHolders(result: ProviderResult<CoinGeckoTopHoldersRespo
 
   const data = result.data;
 
-  return {
-    mint: data.token_address,
-    holders: data.holders.map(h => ({
-      wallet: h.address,
-      tokenAccount: h.address,
-      amount: h.amount,
-      percentage: h.percentage,
-      rank: h.rank,
-      isContract: h.is_contract,
+  // Legacy flat shape: { holders: [...] }
+  if (Array.isArray(data.holders)) {
+    return {
+      mint: data.token_address ?? '',
+      holders: data.holders.map((h, i) => ({
+        wallet: h.address,
+        tokenAccount: h.address,
+        amount: String(h.amount),
+        percentage: h.percentage,
+        rank: h.rank ?? i + 1,
+        isContract: h.is_contract ?? false,
+        source: 'coingecko',
+      })),
+      totalHolders: data.total_holders ?? data.holders.length,
+      updatedAt: result.observedAt,
       source: 'coingecko',
-    })),
-    totalHolders: data.total_holders,
-    updatedAt: result.observedAt,
-    source: 'coingecko',
-  };
+    };
+  }
+
+  // Envelope shape: { data: [{ attributes: {...} }] } (Analyst-tier; defensive)
+  if (Array.isArray(data.data)) {
+    const holders: NormalizedHolder[] = [];
+    data.data.forEach((item, i) => {
+      const a = item.attributes;
+      if (!a?.address) return;
+      holders.push({
+        wallet: a.address,
+        tokenAccount: a.address,
+        amount: String(a.amount ?? ''),
+        percentage: a.percentage ?? 0,
+        rank: i + 1,
+        isContract: a.is_contract ?? false,
+        source: 'coingecko',
+      });
+    });
+    if (holders.length === 0) return null;
+    return {
+      mint: data.token_address ?? '',
+      holders,
+      totalHolders: data.total_holders ?? holders.length,
+      updatedAt: result.observedAt,
+      source: 'coingecko',
+    };
+  }
+
+  return null;
 }

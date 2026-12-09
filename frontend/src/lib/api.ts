@@ -2,10 +2,12 @@ import { z } from 'zod'
 import {
   createScanResponseSchema,
   reportSchema,
+  reportExplanationSchema,
   scanListSchema,
   scanResponseSchema,
   type CreateScanResponse,
   type Report,
+  type ReportExplanation,
   type ScanList,
   type ScanResponse,
 } from './types'
@@ -95,4 +97,11 @@ export async function getReport(scanId: string): Promise<Report | { pending: tru
     throw new ApiError('The report response could not be interpreted.', response.status, 'INVALID_RESPONSE')
   }
   return parsed.data
+}
+
+export async function askReportQuestion(scanId: string, question: string): Promise<ReportExplanation> {
+  return request(`/api/v1/scans/${encodeURIComponent(scanId)}/ask`, {
+    method: 'POST',
+    body: JSON.stringify({ question }),
+  }, reportExplanationSchema)
 }

@@ -2,7 +2,7 @@ import { BrowserRouter, NavLink, Navigate, Route, Routes, useNavigate, useParams
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Activity, ArrowRight, ChevronDown, Clipboard, Clock3, FileSearch, History, LayoutDashboard, LoaderCircle, Menu, Moon, RefreshCw, Search, ShieldCheck, Sun } from 'lucide-react'
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { createScan, getReport, getScan, listScans } from './lib/api'
+import { askReportQuestion, createScan, getReport, getScan, listScans } from './lib/api'
 import { mintAddressSchema, type Report, type ScanResponse, type ScanStatus } from './lib/types'
 import './index.css'
 
@@ -308,7 +308,11 @@ function FindingCard({ finding }: { finding: Report['findings'][number] }) {
 
 function ReportPage() {
   const { scanId } = useParams()
+  const [question, setQuestion] = useState('')
   const query = useQuery({ queryKey: ['report', scanId], queryFn: () => getReport(scanId!), enabled: Boolean(scanId), refetchInterval: (result) => 'pending' in (result.state.data ?? {}) ? 3000 : false })
+  const explanation = useMutation({
+    mutationFn: (value: string) => askReportQuestion(scanId!, value),
+  })
   if (query.isLoading) return <div className="page"><LoadingState text="Loading report…" /></div>
   if (query.isError) return <div className="page"><ErrorState title="Report unavailable" message={query.error.message} retry={() => query.refetch()} /></div>
   if (!query.data) return null
@@ -331,6 +335,45 @@ function ReportPage() {
       </section>
       {report.status === 'partial' && <div className="coverage-notice"><ShieldCheck size={22} /><div><strong>Partial evidence coverage</strong><p>Unavailable areas: {unavailable.length ? unavailable.join(', ') : 'some configured sources'}. This report is incomplete and must not be treated as proof of safety.</p></div></div>}
       {unavailable.length === 0 && report.status === 'completed' && <div className="coverage-notice"><ShieldCheck size={22} /><div><strong>Coverage available</strong><p>Configured coverage areas returned data. Missing findings do not prove the token is safe.</p></div></div>}
+      <section className="ai-question-section">
+        <div className="section-heading">
+          <div><p className="eyebrow">Evidence assistant</p><h2>Ask about this report</h2></div>
+        </div>
+        <form
+          className="ai-question-form"
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (question.trim().length >= 3) explanation.mutate(question.trim())
+          }}
+        >
+          <label htmlFor="report-question">Question</label>
+          <textarea
+            id="report-question"
+            value={question}
+            onChange={(event) => setQuestion(event.target.value)}
+            minLength={3}
+            maxLength={1000}
+            placeholder="What evidence supports the coverage result?"
+          />
+          <button className="primary-button" type="submit" disabled={question.trim().length < 3 || explanation.isPending}>
+            {explanation.isPending ? <LoaderCircle className="spin" size={18} /> : <FileSearch size={18} />}
+            {explanation.isPending ? 'Checking report' : 'Ask'}
+          </button>
+        </form>
+        {explanation.isError && <ErrorState title="Unable to answer" message={explanation.error.message} retry={() => explanation.mutate(question.trim())} />}
+        {explanation.isSuccess && (
+          <article className="ai-answer">
+            <strong>Answer</strong>
+            <p>{explanation.data.answer}</p>
+            {explanation.data.citations.length > 0 && (
+              <>
+                <strong>Cited findings</strong>
+                <ul>{explanation.data.citations.map((citation) => <li key={citation.code}><span>{citation.code}</span> — {citation.title}</li>)}</ul>
+              </>
+            )}
+          </article>
+        )}
+      </section>
       <section className="findings-section">
         <h2>Findings</h2>
         {report.findings.length === 0 ? <div className="empty-state"><h3>No findings returned</h3><p>The configured checks returned no findings. This does not establish that the token is safe.</p></div> : <div className="finding-list">{report.findings.map((finding, index) => <FindingCard key={`${finding.code}-${index}`} finding={finding} />)}</div>}

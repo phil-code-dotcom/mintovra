@@ -56,6 +56,12 @@ export function isRetryableError(error: unknown): boolean {
     const status = (error as { status: number }).status;
     return status >= 500 || status === 429;
   }
+  // Audit fix: AppError/ProviderError expose `statusCode`, not `status`.
+  // Without this branch, HTTP 429/5xx provider errors were never retried.
+  if (error && typeof error === 'object' && 'statusCode' in error) {
+    const statusCode = (error as { statusCode: number }).statusCode;
+    return statusCode >= 500 || statusCode === 429;
+  }
   if (error instanceof Error) {
     // Network errors, timeouts
     return (

@@ -1,9 +1,7 @@
 import { FastifyPluginAsync } from 'fastify';
-import { NotFoundError } from '../utils/errors.js';
-import { getDb } from '../plugins/shared-store.js';
 
 const reportsRoutes: FastifyPluginAsync = async (fastify) => {
-  const db = getDb(fastify);
+  const investigation = fastify.appContext.investigation;
 
   fastify.get('/scans/:scanId/report', {
     schema: {
@@ -52,7 +50,19 @@ const reportsRoutes: FastifyPluginAsync = async (fastify) => {
                   confidence: { type: 'number', minimum: 0, maximum: 1 },
                   title: { type: 'string' },
                   description: { type: 'string' },
-                  evidence: { type: 'array', items: { type: 'object' } },
+                  evidence: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        type: { type: 'string' },
+                        source: { type: 'string' },
+                        identifier: { type: 'string' },
+                        description: { type: 'string' },
+                        timestamp: { type: 'string', format: 'date-time' },
+                      },
+                    },
+                  },
                   limitations: { type: 'array', items: { type: 'string' } },
                   observedAt: { type: 'string', format: 'date-time' },
                   sourceRefs: { type: 'array', items: { type: 'string' } },
@@ -84,41 +94,16 @@ const reportsRoutes: FastifyPluginAsync = async (fastify) => {
     },
   }, async (request, reply) => {
     const { scanId } = request.params as { scanId: string };
+    const result = await investigation.getInvestigationReport(scanId);
 
-    const scan = await db.scan.findUnique({ where: { scanId } });
-
-    if (!scan) {
-      throw new NotFoundError('Scan', scanId);
-    }
-
-    const scanRecord = scan as Record<string, unknown>;
-    const status = scanRecord.status as string;
-
-    if (status === 'queued' || status === 'collecting' || status === 'analyzing' || status === 'generating_report') {
+    if ('pending' in result) {
       return reply.code(202).send({
-        message: 'Report not yet ready',
-        scanId,
-        status,
+        message: result.message,
+        scanId: result.scanId,
+        status: result.status,
       });
     }
-
-    if (status === 'failed') {
-      return reply.code(404).send({
-        code: 'REPORT_NOT_AVAILABLE',
-        message: 'Scan failed, no report available',
-      });
-    }
-
-    const report = await db.report.findUnique({ where: { scanId } });
-
-    if (!report) {
-      return reply.code(404).send({
-        code: 'REPORT_NOT_FOUND',
-        message: 'Report not found for completed scan',
-      });
-    }
-
-    return reply.send(report);
+    return reply.send(result);
   });
 };
 

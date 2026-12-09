@@ -3,8 +3,8 @@ import { withRetry, isRetryableError } from '../../utils/retry.js';
 import { ProviderError } from '../../utils/errors.js';
 import {
   CoinGeckoTokenResponse,
-  CoinGeckoPoolResponse,
-  CoinGeckoTradeResponse,
+  CoinGeckoPoolsResponse,
+  CoinGeckoTradesResponse,
   CoinGeckoOHLCVResponse,
   CoinGeckoTopHoldersResponse,
   ProviderResult,
@@ -21,6 +21,12 @@ interface CoinGeckoClientConfig {
   timeoutMs: number;
   maxRetries: number;
 }
+
+const TIMEFRAME_MAP: Record<string, string> = {
+  '1m': 'minute', '5m': 'minute', '15m': 'minute', '30m': 'minute',
+  '1h': 'hour', '4h': 'hour', '12h': 'hour',
+  '1d': 'day',
+};
 
 export class CoinGeckoClient {
   private config: CoinGeckoClientConfig;
@@ -41,7 +47,10 @@ export class CoinGeckoClient {
       'Content-Type': 'application/json',
     };
     if (this.config.apiKey) {
-      headers['x-cg-pro-api-key'] = this.config.apiKey;
+      // Header must match the host tier, verified live 2026-12-08:
+      // public host + pro header → error 10010; pro host + demo key → 10011.
+      const isProHost = this.config.baseUrl.includes('pro-api.coingecko.com');
+      headers[isProHost ? 'x-cg-pro-api-key' : 'x-cg-demo-api-key'] = this.config.apiKey;
     }
     return headers;
   }
@@ -69,6 +78,9 @@ export class CoinGeckoClient {
       if (!response.ok) {
         if (response.status === 404) {
           throw new ProviderError('coingecko', 'Resource not found', 'NOT_FOUND', 404);
+        }
+        if (response.status === 401) {
+          throw new ProviderError('coingecko', 'Authentication failed', 'UNAUTHORIZED', 401);
         }
         if (response.status === 429) {
           throw new ProviderError('coingecko', 'Rate limited', 'RATE_LIMITED', 429);
@@ -126,7 +138,7 @@ export class CoinGeckoClient {
   async getTokenPools(mintAddress: string): Promise<CoinGeckoPoolsResult> {
     const startTime = Date.now();
     try {
-      const data = await this.requestWithRetry<CoinGeckoPoolResponse[]>(
+      const data = await this.requestWithRetry<CoinGeckoPoolsResponse>(
         `/api/v3/onchain/networks/solana/tokens/${mintAddress}/pools`
       );
       return {
@@ -148,7 +160,7 @@ export class CoinGeckoClient {
       if (options?.limit) params.limit = String(options.limit);
       if (options?.page) params.page = String(options.page);
 
-      const data = await this.requestWithRetry<CoinGeckoTradeResponse[]>(
+      const data = await this.requestWithRetry<CoinGeckoTradesResponse>(
         `/api/v3/onchain/networks/solana/pools/${poolAddress}/trades`,
         params
       );
@@ -170,8 +182,10 @@ export class CoinGeckoClient {
       const params: Record<string, string> = {};
       if (options?.limit) params.limit = String(options.limit);
 
-      const data = await this.requestWithRetry<CoinGeckoOHLCVResponse[]>(
-        `/api/v3/onchain/networks/solana/pools/${poolAddress}/ohlcv/${timeframe}`,
+      // Live API accepts second/minute/hour/day (verified: "1h" → HTTP 400).
+      const apiTimeframe = TIMEFRAME_MAP[timeframe] ?? 'hour';
+      const data = await this.requestWithRetry<CoinGeckoOHLCVResponse>(
+        `/api/v3/onchain/networks/solana/pools/${poolAddress}/ohlcv/${apiTimeframe}`,
         params
       );
       return {

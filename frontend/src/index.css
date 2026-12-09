@@ -260,3 +260,58 @@ main { min-height: calc(100vh - 72px); }
   .report-grid { grid-template-columns: 1fr; }
   .finding-summary { grid-template-columns: 72px minmax(0,1fr) 20px; }
 }
+
+.ai-question-section {
+  display: grid;
+  gap: 14px;
+  padding: 20px;
+  border: 1px solid #dfe7ef;
+  border-radius: 14px;
+  background: #fff;
+}
+.ai-question-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: end;
+}
+.ai-question-form label {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  font-weight: 800;
+  color: #536278;
+}
+.ai-question-form textarea {
+  min-height: 86px;
+  resize: vertical;
+  border: 1px solid #d2dde8;
+  border-radius: 10px;
+  padding: 12px;
+  font: inherit;
+  color: inherit;
+  background: #fff;
+}
+.ai-answer {
+  display: grid;
+  gap: 8px;
+  border-radius: 10px;
+  padding: 14px;
+  background: #f5f8fb;
+}
+.ai-answer p {
+  margin: 0;
+  line-height: 1.6;
+  color: #536278;
+}
+.ai-answer ul {
+  margin: 0;
+  padding-left: 18px;
+  color: #536278;
+}
+.ai-answer li span {
+  font-family: monospace;
+  font-weight: 800;
+}
+:root[data-theme="dark"] .ai-question-section { border-color: #263449; background: #111827; }
+:root[data-theme="dark"] .ai-question-form textarea { border-color: #304159; background: #0d1522; }
+:root[data-theme="dark"] .ai-answer { background: #0d1522; }

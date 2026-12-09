@@ -1,6 +1,5 @@
 import { FastifyPluginAsync } from 'fastify';
 import { ScansController } from '../controllers/scans.controller.js';
-import { ScanService } from '../services/scan.service.js';
 import {
   createScanRequestJsonSchema,
   scanResponseJsonSchema,
@@ -9,8 +8,7 @@ import {
 } from '../schemas/scan.schema.js';
 
 const scansRoutes: FastifyPluginAsync = async (fastify) => {
-  const scanService = new ScanService(fastify);
-  const controller = new ScansController(scanService);
+  const controller = new ScansController(fastify.appContext.investigation);
 
   fastify.post('/scans', {
     schema: {

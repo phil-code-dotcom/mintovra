@@ -18,6 +18,35 @@ interface HeliusClientConfig {
   maxRetries: number;
 }
 
+interface ParsedMintInfo {
+  decimals: number;
+  supply: string;
+  mintAuthority: string | null;
+  freezeAuthority: string | null;
+  isInitialized: boolean;
+}
+
+interface GetAccountInfoResult {
+  value: {
+    owner: string;
+    data: {
+      parsed?: {
+        type?: string;
+        info?: ParsedMintInfo;
+      };
+    };
+  } | null;
+}
+
+interface DasAssetResult {
+  content?: {
+    metadata?: {
+      name?: string;
+      symbol?: string;
+    };
+  };
+}
+
 export class HeliusClient {
   private config: HeliusClientConfig;
 
@@ -35,7 +64,7 @@ export class HeliusClient {
     return `${this.config.baseUrl}/?api-key=${this.config.apiKey}`;
   }
 
-  private async rpcRequest<T>(method: string, params: unknown[]): Promise<T> {
+  private async rpcRequest<T>(method: string, params: unknown): Promise<T> {
     if (!this.config.apiKey) {
       throw new ProviderError('helius', 'API key not configured', 'MISSING_API_KEY', 500);
     }
@@ -59,6 +88,9 @@ export class HeliusClient {
       clearTimeout(timeoutId);
 
       if (!response.ok) {
+        if (response.status === 401) {
+          throw new ProviderError('helius', 'Authentication failed', 'UNAUTHORIZED', 401);
+        }
         if (response.status === 429) {
           throw new ProviderError('helius', 'Rate limited', 'RATE_LIMITED', 429);
         }
@@ -82,7 +114,7 @@ export class HeliusClient {
     }
   }
 
-  private async rpcRequestWithRetry<T>(method: string, params: unknown[]): Promise<T> {
+  private async rpcRequestWithRetry<T>(method: string, params: unknown): Promise<T> {
     return withRetry(
       () => this.rpcRequest<T>(method, params),
       {
@@ -114,12 +146,50 @@ export class HeliusClient {
     }
   }
 
+  /**
+   * Token metadata + controls from the mint account via jsonParsed
+   * getAccountInfo (verified live 2026-12-08: parsed mint info carries
+   * decimals/supply/mintAuthority/freezeAuthority; DAS getAsset does not
+   * expose mint/freeze authority and rejects array-form params).
+   * Name/symbol are enrichment only, fetched best-effort via DAS
+   * getAsset with object params; failure yields nulls, never invented data.
+   */
   async getTokenMetadata(mintAddress: string): Promise<HeliusTokenMetadataResult> {
     const startTime = Date.now();
     try {
-      const data = await this.rpcRequestWithRetry<HeliusTokenMetadataResponse>('getAsset', [
-        { id: mintAddress },
-      ]) as HeliusTokenMetadataResponse;
+      const account = await this.rpcRequestWithRetry<GetAccountInfoResult>('getAccountInfo', [
+        mintAddress,
+        { encoding: 'jsonParsed' },
+      ]);
+      const parsed = account?.value?.data?.parsed;
+      const info = parsed?.info;
+      if (!account?.value || !info || parsed?.type !== 'mint') {
+        throw new ProviderError('helius', 'Mint account not found', 'NOT_FOUND', 404);
+      }
+
+      let name: string | null = null;
+      let symbol: string | null = null;
+      try {
+        const das = await this.rpcRequestWithRetry<DasAssetResult>('getAsset', { id: mintAddress });
+        name = das?.content?.metadata?.name ?? null;
+        symbol = das?.content?.metadata?.symbol ?? null;
+      } catch {
+        // Enrichment only — controls evidence above stands on its own.
+        name = null;
+        symbol = null;
+      }
+
+      const data: HeliusTokenMetadataResponse = {
+        mint: mintAddress,
+        name,
+        symbol,
+        decimals: info.decimals,
+        supply: info.supply,
+        is_initialized: info.isInitialized,
+        freeze_authority: info.freezeAuthority,
+        mint_authority: info.mintAuthority,
+        token_program: account.value.owner,
+      };
       return {
         provider: 'helius',
         status: 'success',
