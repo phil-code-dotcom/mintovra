@@ -1,0 +1,16 @@
+{
+  "command": "dev",
+  "root": "/home/seltimk/Hackathon/coinghecko/mintovra",
+  "configFile": null,
+  "mode": "development",
+  "pid": 7669,
+  "startTime": "linux:1796891277:506034",
+  "urls": {
+    "local": [
+      "http://localhost:5173/"
+    ],
+    "network": [
+      "http://192.168.101.245:5173/"
+    ]
+  }
+}
