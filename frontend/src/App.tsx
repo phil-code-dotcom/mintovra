@@ -6,6 +6,23 @@ import { askReportQuestion, createScan, getReport, getScan, listScans } from './
 import { mintAddressSchema, type Report, type ScanResponse, type ScanStatus } from './lib/types'
 import './index.css'
 
+type Theme = 'light' | 'dark'
+
+function ThemeToggle({ theme, onToggle }: { theme: Theme; onToggle: () => void }) {
+  const nextTheme = theme === 'light' ? 'dark' : 'light'
+  return (
+    <button
+      className="theme-toggle"
+      type="button"
+      onClick={onToggle}
+      aria-label={`Switch to ${nextTheme} mode`}
+      title={`Switch to ${nextTheme} mode`}
+    >
+      {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
+    </button>
+  )
+}
+
 function StatusBadge({ status }: { status: string }) {
   const labels: Record<string, string> = {
     queued: 'Queued', collecting: 'Collecting', analyzing: 'Analyzing',
@@ -40,28 +57,14 @@ function formatDate(value?: string) {
   return Number.isNaN(date.getTime()) ? 'Time unavailable' : date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
 }
 
-function Shell({ children }: { children?: ReactNode }) {
+function Shell({ children, theme, onToggleTheme }: { children?: ReactNode; theme: Theme; onToggleTheme: () => void }) {
   const [menuOpen, setMenuOpen] = useState(false)
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    const saved = localStorage.getItem('pumpfun-theme')
-    if (saved === 'light' || saved === 'dark') return saved
-    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
-  })
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme
-    localStorage.setItem('pumpfun-theme', theme)
-  }, [theme])
-
-  function toggleTheme() {
-    setTheme((current) => current === 'light' ? 'dark' : 'light')
-  }
 
   return (
     <div className="app-shell">
       <aside className={`sidebar ${menuOpen ? 'sidebar-open' : ''}`}>
         <NavLink to="/dashboard" className="brand" aria-label="Mintovra dashboard">
-          <span className="brand-mark"><ShieldCheck size={20} /></span>
+          <img className="brand-logo" src="/mintovra-logo.png" alt="" />
           <span>mintovra <strong></strong></span>
         </NavLink>
         <nav className="primary-nav" aria-label="Primary navigation">
@@ -75,15 +78,7 @@ function Shell({ children }: { children?: ReactNode }) {
         <header className="topbar">
           <button className="menu-button" type="button" aria-label="Open navigation" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}><Menu size={21} /></button>
           <span className="topbar-title">Launch integrity</span>
-          <button
-            className="theme-toggle"
-            type="button"
-            onClick={toggleTheme}
-            aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
-            title={theme === 'light' ? 'Dark mode' : 'Light mode'}
-          >
-            {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
-          </button>
+          <ThemeToggle theme={theme} onToggle={onToggleTheme} />
         </header>
         <main>{children ?? <Outlet />}</main>
       </div>
@@ -99,7 +94,7 @@ function ErrorState({ title, message, retry }: { title: string; message: string;
   return <div className="error-card" role="alert"><strong>{title}</strong><p>{message}</p>{retry && <button type="button" onClick={retry}><RefreshCw size={15} />Retry</button>}</div>
 }
 
-function LandingPage() {
+function LandingPage({ theme, onToggleTheme }: { theme: Theme; onToggleTheme: () => void }) {
   const checks = [
     { title: 'Market activity', description: 'Review available trading and liquidity signals in context.', icon: <Activity size={20} /> },
     { title: 'Holder behavior', description: 'See concentration and holder-related signals in one place.', icon: <LayoutDashboard size={20} /> },
@@ -116,7 +111,7 @@ function LandingPage() {
     <div className="landing-page">
       <header className="landing-header">
         <Link className="landing-brand" to="/" aria-label="Mintovra home">
-          <span className="landing-brand-mark"><ShieldCheck size={17} /></span>
+          <img className="landing-brand-logo" src="/mintovra-logo.png" alt="" />
           <span>mintovra</span>
         </Link>
         <nav className="landing-nav" aria-label="Landing page navigation">
@@ -125,50 +120,58 @@ function LandingPage() {
           <a href="#coverage">Coverage</a>
           <a href="#faq">FAQ</a>
         </nav>
-        <Link className="landing-nav-cta" to="/dashboard">Open dashboard <ArrowRight size={15} /></Link>
+        <div className="landing-header-actions">
+          <Link className="landing-nav-cta" to="/dashboard">Open dashboard <ArrowRight size={15} /></Link>
+          <ThemeToggle theme={theme} onToggle={onToggleTheme} />
+        </div>
       </header>
 
       <main className="landing-main">
         <section className="landing-hero" id="product">
           <div className="landing-hero-copy">
-            <p className="landing-eyebrow"><span /> Solana token intelligence</p>
-            <h1>Look closer before you <span>make a move.</span></h1>
-            <p className="landing-lede">Mintovra brings token controls, holder behavior, market activity, and creator signals into one evidence-led review.</p>
+            <p className="landing-eyebrow"><span /> Mintovra / Solana field notes</p>
+            <h1>Read the signal.<br /><span>Skip the noise.</span></h1>
+            <p className="landing-lede">A closer read on token controls, holder behavior, market activity, and creator signals—with the evidence and its limits in view.</p>
             <div className="landing-actions">
               <Link className="landing-button landing-button-primary" to="/dashboard">Check a token <ArrowRight size={17} /></Link>
               <a className="landing-button landing-button-secondary" href="#how-it-works">Explore the product <ArrowRight size={16} /></a>
             </div>
-            <p className="landing-note"><ShieldCheck size={15} /> Independent research starts with better information.</p>
+            <p className="landing-note"><ShieldCheck size={15} /> Every conclusion starts with evidence, not hype.</p>
           </div>
-          <div className="orbit-visual" aria-hidden="true">
-            <div className="orbit orbit-outer" />
-            <div className="orbit orbit-middle" />
-            <div className="orbit orbit-segments" />
-            <div className="token-orbit token-orbit-wide">
-              <span className="orbit-coin coin-sol">S</span>
-              <span className="orbit-coin coin-gecko">
-                <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.2">
-                  <path d="M27 23c-3.5-2.8-9-2.1-11.3 1.1-2 2.8-1.4 6.8 1.8 8.1 2.4 1 5-.5 5.1-2.9.1-2-1.6-3.6-3.6-3.5" />
-                  <path d="M27 23c2.5-4 6.5-6.4 10.4-5.9l3 2.5-2 3.8-4.2 1.4-4.8-.9" />
-                  <path d="m21 21-2.2-3.6-4.2-1.7m5 11.7-4.4.3-3.3 3m12 .3 1.8 4.1-.3 4.2m4.2-12.1 4.4.4 3.5 2.6" />
-                  <circle cx="36.5" cy="18.8" r="1" fill="currentColor" stroke="none" />
+          <div className="signal-visual" aria-hidden="true">
+            <div className="signal-window">
+              <div className="signal-window-header">
+                <span><i /> SOLANA / EVIDENCE MAP</span>
+                <span>01 — 04</span>
+              </div>
+              <div className="signal-map">
+                <svg viewBox="0 0 520 360" role="presentation">
+                  <path d="M260 180 128 83M260 180 393 81M260 180 128 277M260 180 393 279M128 83 393 81M128 277 393 279" />
+                  <circle cx="260" cy="180" r="100" />
+                  <circle cx="260" cy="180" r="145" />
+                  <circle className="signal-point" cx="128" cy="83" r="5" />
+                  <circle className="signal-point" cx="393" cy="81" r="5" />
+                  <circle className="signal-point" cx="128" cy="277" r="5" />
+                  <circle className="signal-point" cx="393" cy="279" r="5" />
                 </svg>
-              </span>
+                <div className="signal-core"><ShieldCheck size={26} /><span>MINT<br />IDENTITY</span></div>
+                <div className="signal-label signal-label-market"><Activity size={14} /> Market</div>
+                <div className="signal-label signal-label-holders"><LayoutDashboard size={14} /> Holders</div>
+                <div className="signal-label signal-label-controls"><ShieldCheck size={14} /> Controls</div>
+                <div className="signal-label signal-label-creator"><Search size={14} /> Creator</div>
+              </div>
+              <div className="signal-window-footer">
+                <span>ONE MINT</span><span className="signal-footer-line" /><span>EVIDENCE STREAMS</span>
+              </div>
             </div>
-            <div className="token-orbit token-orbit-close">
-              <span className="orbit-coin coin-mint">M</span>
-            </div>
-            <div className="orbit-center">
-              <div className="solana-mark"><span /><span /><span /></div>
-              <span className="orbit-center-label">SOLANA<br />TOKEN ORBIT</span>
-            </div>
+            <div className="signal-stamp"><span>ON-CHAIN</span><strong>RESEARCH<br />NOT HYPE</strong></div>
           </div>
         </section>
 
         <section className="landing-intro landing-section" id="how-it-works">
           <div className="landing-section-title">
             <p className="landing-eyebrow">A clearer starting point</p>
-            <h2>Understand the signals behind a token.</h2>
+            <h2>Every token leaves a trail.</h2>
           </div>
           <div className="landing-section-copy">
             <p>New tokens move fast. Mintovra helps you slow down and examine the public signals that can be easy to miss when you only see a name, a chart, or a social post.</p>
@@ -257,7 +260,7 @@ function LandingPage() {
 
       <footer className="landing-footer">
         <Link className="landing-brand" to="/">
-          <span className="landing-brand-mark"><ShieldCheck size={17} /></span>
+          <img className="landing-brand-logo" src="/mintovra-logo.png" alt="" />
           <span>mintovra</span>
         </Link>
         <span>Research with context. Decide for yourself.</span>
@@ -273,6 +276,12 @@ function Dashboard() {
   const [validation, setValidation] = useState('')
   const history = useQuery({ queryKey: ['scans', 1], queryFn: () => listScans(1, 6), retry: false })
   const mutation = useMutation({ mutationFn: createScan, onSuccess: (scan) => navigate(`/scans/${scan.scanId}`) })
+  const evidenceAreas = [
+    { title: 'Market activity', description: 'Liquidity and trading context', icon: <Activity size={17} /> },
+    { title: 'Holder distribution', description: 'Concentration and ownership signals', icon: <LayoutDashboard size={17} /> },
+    { title: 'Token controls', description: 'Mint and freeze authority checks', icon: <ShieldCheck size={17} /> },
+    { title: 'Creator signals', description: 'Available creator and wallet context', icon: <Search size={17} /> },
+  ]
 
   function submit(event: FormEvent) {
     event.preventDefault()
@@ -287,32 +296,63 @@ function Dashboard() {
 
   return (
     <div className="page dashboard-page">
-      <section className="hero-panel">
-        <div className="hero-copy">
-          <p className="eyebrow">Solana token investigation</p>
-          <h1>Investigate a token before you trust it.</h1>
-          <p className="hero-description">Collect evidence across market activity, holder behavior, token controls, and creator signals.</p>
+      <section className="dashboard-intro">
+        <div className="dashboard-intro-copy">
+          <p className="eyebrow">Mintovra / Investigation desk</p>
+          <h1>Start with the mint.<br /><span>Follow the evidence.</span></h1>
+          <p>Review a Solana token through its available market, holder, control, and creator signals.</p>
         </div>
-        <form className="investigate-form" onSubmit={submit} noValidate>
-          <label htmlFor="mint-address">Solana mint address</label>
-          <div className={`address-input-wrap ${validation ? 'input-error' : ''}`}>
-            <input id="mint-address" value={mint} onChange={(event) => { setMint(event.target.value); if (validation) setValidation('') }}
-              placeholder="Paste token mint address" aria-describedby={validation ? 'mint-error' : 'mint-help'} autoComplete="off" spellCheck={false} />
-            {mint && <button type="button" className="clear-button" onClick={() => setMint('')} aria-label="Clear mint address">Clear</button>}
-          </div>
-          {validation ? <p className="field-error" id="mint-error">{validation}</p> : <p className="field-help" id="mint-help">Accepts a Solana token mint address, not a ticker or name.</p>}
-          {mutation.isError && <p className="form-error" role="alert">{mutation.error.message}</p>}
-          <button className="primary-button" type="submit" disabled={mutation.isPending}>
-            {mutation.isPending ? <LoaderCircle className="spin" size={18} /> : <FileSearch size={18} />}
-            {mutation.isPending ? 'Starting investigation' : 'Investigate token'}
-            {!mutation.isPending && <ArrowRight size={17} />}
-          </button>
-        </form>
+        <div className="network-badge">
+          <span className="network-mark"><span /><span /><span /></span>
+          <span><small>NETWORK</small><strong>Solana</strong></span>
+          <span className="network-cluster">MAINNET</span>
+        </div>
       </section>
 
-      <section className="recent-section">
+      <div className="dashboard-workspace">
+        <section className="hero-panel">
+          <div className="dashboard-panel-heading">
+            <span className="dashboard-step">01</span>
+            <div><p className="eyebrow">New investigation</p><h2>Enter a mint address</h2></div>
+          </div>
+          <p className="dashboard-panel-copy">Use the token’s Solana mint address. We’ll gather the available evidence and show where coverage is limited.</p>
+          <form className="investigate-form" onSubmit={submit} noValidate>
+            <label htmlFor="mint-address">Solana mint address</label>
+            <div className={`address-input-wrap ${validation ? 'input-error' : ''}`}>
+              <input id="mint-address" value={mint} onChange={(event) => { setMint(event.target.value); if (validation) setValidation('') }}
+                placeholder="Paste token mint address" aria-describedby={validation ? 'mint-error' : 'mint-help'} autoComplete="off" spellCheck={false} />
+              {mint && <button type="button" className="clear-button" onClick={() => setMint('')} aria-label="Clear mint address">Clear</button>}
+            </div>
+            {validation ? <p className="field-error" id="mint-error">{validation}</p> : <p className="field-help" id="mint-help">A ticker, wallet address, or EVM contract address won’t work here.</p>}
+            {mutation.isError && <p className="form-error" role="alert">{mutation.error.message}</p>}
+            <button className="primary-button" type="submit" disabled={mutation.isPending}>
+              {mutation.isPending ? <LoaderCircle className="spin" size={18} /> : <FileSearch size={18} />}
+              {mutation.isPending ? 'Starting investigation' : 'Investigate token'}
+              {!mutation.isPending && <ArrowRight size={17} />}
+            </button>
+          </form>
+        </section>
+
+        <aside className="scope-panel">
+          <div className="scope-panel-heading">
+            <div><p className="eyebrow">Evidence scope</p><h2>Four signal groups</h2></div>
+            <span className="scope-count">04</span>
+          </div>
+          <div className="evidence-area-list">
+            {evidenceAreas.map((area) => (
+              <div className="evidence-area" key={area.title}>
+                <span className="evidence-area-icon">{area.icon}</span>
+                <span><strong>{area.title}</strong><small>{area.description}</small></span>
+              </div>
+            ))}
+          </div>
+          <p className="scope-note">Coverage depends on data returned by configured sources. An incomplete report is not a safety signal.</p>
+        </aside>
+      </div>
+
+      <section className="recent-section dashboard-recent">
         <div className="section-heading">
-          <div><p className="eyebrow">Recent activity</p><h2>Investigations</h2></div>
+          <div><p className="eyebrow">Your research history</p><h2>Recent investigations</h2></div>
           <NavLink className="text-link" to="/history">View all <ArrowRight size={15} /></NavLink>
         </div>
         {history.isLoading && <LoadingState text="Loading investigations…" />}
@@ -551,11 +591,26 @@ function ReportPage() {
 }
 
 function App() {
+  const [theme, setTheme] = useState<Theme>(() => {
+    const saved = localStorage.getItem('pumpfun-theme')
+    if (saved === 'light' || saved === 'dark') return saved
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  })
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    localStorage.setItem('pumpfun-theme', theme)
+  }, [theme])
+
+  function toggleTheme() {
+    setTheme((current) => current === 'light' ? 'dark' : 'light')
+  }
+
   return (
     <BrowserRouter>
       <Routes>
-        <Route path="/" element={<LandingPage />} />
-        <Route element={<Shell />}>
+        <Route path="/" element={<LandingPage theme={theme} onToggleTheme={toggleTheme} />} />
+        <Route element={<Shell theme={theme} onToggleTheme={toggleTheme} />}>
           <Route path="/dashboard" element={<Dashboard />} />
           <Route path="/history" element={<HistoryPage />} />
           <Route path="/scans/:scanId" element={<ScanDetail />} />
