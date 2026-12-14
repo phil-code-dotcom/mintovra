@@ -6,6 +6,7 @@ import { askReportQuestion, createScan, getReport, getScan, listScans, requestAi
 import { mintAddressSchema, type Report, type ScanResponse, type ScanStatus } from './lib/types'
 import AnalyticsDashboard from './pages/AnalyticsDashboard'
 import { EvidenceRenderer, EvidenceValueView } from './components/EvidenceRenderer'
+import { SourceReferences } from './components/DataSourceAttribution'
 import './index.css'
 
 type Theme = 'light' | 'dark'
@@ -508,7 +509,7 @@ function FindingCard({ finding }: { finding: Report['findings'][number] }) {
             <dt>Verification</dt><dd>{finding.verificationStatus?.replaceAll('_', ' ') ?? 'Provider reported'}</dd>
             <dt>Measured value</dt><dd><EvidenceValueView value={finding.measuredValue} unit={finding.unit} /></dd>
             <dt>Observed</dt><dd>{formatDate(finding.observedAt)}</dd>
-            <dt>Sources</dt><dd>{finding.sourceRefs?.join(', ') || 'No source references provided'}</dd>
+            <dt>Sources</dt><dd>{finding.sourceRefs?.length ? <SourceReferences references={finding.sourceRefs} /> : 'No source references provided'}</dd>
           </dl>
           {finding.limitations.length > 0 && <><strong>Limitations</strong><ul>{finding.limitations.map((item) => <li key={item}>{item}</li>)}</ul></>}
           <strong>Evidence</strong>

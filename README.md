@@ -1,7 +1,12 @@
-# Pumpfun It
+# Mintovra
 
-Solana token launch-integrity investigation platform — **one backend, one
-database, one investigation engine, two interfaces** (web app + Telegram bot).
+Evidence-grounded Solana token due diligence: submit a mint address, review a
+provider-backed report with Gemini interpretation when available, then explore
+the same scan in a separate analytics dashboard.
+
+**Live app:** https://mintovra.mintovra-app.workers.dev/
+
+**Public repository:** https://github.com/phil-code-dotcom/mintovra
 
 ```text
 WEB (frontend/) ──┐
@@ -15,6 +20,44 @@ TELEGRAM BOT ─────┘        ▲                    ▲               
 Web routes, the background worker, and the Telegram bot all call the same
 `InvestigationService` (`backend/src/services/investigation.service.ts`).
 No interface reimplements scoring, analysis, or report generation.
+
+## Long Tail AI Agents track
+
+The public Git history starts on 8 December 2026, during the Long Tail
+hackathon. Mintovra is a Solana token-investigation agent: it gathers available
+market and security evidence, runs deterministic risk rules, and asks Gemini
+to explain that evidence without changing the risk score or inventing facts.
+
+The report is the primary result. The separate analytics dashboard exposes
+persisted market, pool, trade, OHLCV, holder, token-control, creator, and
+provider observations when those providers return them. Each scan is a point
+in time; the activity timeline is not continuous monitoring and historical
+observations are not fabricated or backfilled.
+
+### How CoinGecko API is used
+
+CoinGecko is a core data provider, not just a source of token names. The
+backend uses its Solana Onchain API for token metadata and pools, and requests
+available pool trades, hourly OHLCV, and top-holder data according to scan
+depth and provider availability. Normalized observations support market and
+holder findings and are persisted for the analytics dashboard. Missing values
+remain unknown rather than being presented as zero. CoinGecko sources are
+credited in the application and linked to the [CoinGecko API](https://www.coingecko.com/en/api).
+
+### How Solana is used
+
+Users submit a Solana mint address. CoinGecko requests use its `solana`
+network endpoints; Helius supplies Solana token metadata, while RugCheck
+provides additional Solana token-security and creator information. Mintovra
+does not connect a wallet, sign transactions, or execute trades.
+
+### Screenshots
+
+![Mintovra landing page](docs/screenshots/landing.png)
+
+![Evidence-grounded investigation report](docs/screenshots/investigation-report.png)
+
+![Detailed token analytics dashboard](docs/screenshots/analytics.png)
 
 ## Quickstart (local development)
 
@@ -64,7 +107,8 @@ See `backend/.env.example` for the full annotated list. Essentials:
 |---|---|---|
 | `DATABASE_URL` | **yes** | PostgreSQL connection string |
 | `HELIUS_API_KEY` / `RUGCHECK_API_KEY` / `COINGECKO_API_KEY` | no | Provider coverage; missing ⇒ recorded provider errors, partial reports |
-| `GEMINI_API_KEY`, `GEMINI_MODEL` | no | AI report Q&A (`POST /scans/:id/ask`); system works without it |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | no | Evidence-grounded AI reports and report Q&A; deterministic reports work without it |
+| `GEMINI_REPORTS_PER_DAY` | no | Maximum AI report generations per UTC day (default 20) |
 | `JOB_CONCURRENCY`, `WORKER_POLL_MS`, `JOB_TIMEOUT_MS` | no | Worker tuning (defaults 2 / 1000 / 600000) |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME` | no | Enables the bot; empty ⇒ bot disabled, web unaffected |
 | `TELEGRAM_MODE` | no | `polling` (dev) or `webhook` (prod) |

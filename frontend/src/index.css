@@ -1032,6 +1032,8 @@ main { min-height: calc(100vh - 72px); }
 .analytics-section-heading { @apply mb-5 flex items-center gap-3; }
 .analytics-section-heading h2 { margin: 0 0 4px; font-size: 18px; }
 .analytics-section-heading p { margin: 0; color: var(--muted); font-size: 12px; }
+.source-attribution-link { color: var(--blue); text-decoration: underline; text-underline-offset: 2px; }
+.source-attribution-link:hover { text-decoration-thickness: 2px; }
 .analytics-section-icon { @apply grid h-10 w-10 shrink-0 place-items-center rounded-lg; background: color-mix(in srgb, var(--blue) 10%, var(--surface)); color: var(--blue); }
 .analytics-metrics-grid { @apply grid gap-3; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
 .analytics-metric { @apply grid min-w-0 gap-2 rounded-lg border p-4; border-color: var(--border); background: var(--surface-raised); }

@@ -4,6 +4,7 @@ import { NavLink, useParams } from 'react-router-dom'
 import { getInvestigationAnalytics } from '../lib/api'
 import type { Analytics } from '../lib/types'
 import { EvidenceValueView } from '../components/EvidenceRenderer'
+import { DataSourceAttribution } from '../components/DataSourceAttribution'
 
 type DataRecord = Record<string, unknown>
 
@@ -48,7 +49,7 @@ function Section({ title, icon, source, observedAt, children }: {
     <section className="analytics-section card">
       <div className="analytics-section-heading">
         <span className="analytics-section-icon">{icon}</span>
-        <div><h2>{title}</h2><p>{source ? `Source: ${source}` : 'No source observation returned'}{observedAt ? ` · Observed ${displayTime(observedAt)}` : ''}</p></div>
+        <div><h2>{title}</h2><p>{source ? <DataSourceAttribution source={source} /> : 'No source observation returned'}{observedAt ? ` · Observed ${displayTime(observedAt)}` : ''}</p></div>
       </div>
       {children}
     </section>
@@ -97,9 +98,16 @@ function ObservationTable({ rows, columns }: { rows: DataRecord[]; columns: Arra
         <tbody>
           {rows.map((row, index) => (
             <tr key={String(row.signature ?? row.poolAddress ?? row.wallet ?? index)}>
-              {columns.map((column) => (
-                <td key={column.key}><EvidenceValueView value={row[column.key]} unit={column.unit} /></td>
-              ))}
+              {columns.map((column) => {
+                const value = row[column.key]
+                return (
+                  <td key={column.key}>
+                    {column.key === 'provider' && typeof value === 'string'
+                      ? <DataSourceAttribution source={value} />
+                      : <EvidenceValueView value={value} unit={column.unit} />}
+                  </td>
+                )
+              })}
             </tr>
           ))}
         </tbody>
@@ -209,7 +217,7 @@ function AnalyticsContent({ analytics }: { analytics: Analytics }) {
         {analytics.observations.length > 0 ? (
           <ol className="analytics-timeline">
             {[...analytics.observations].sort((a, b) => b.observedAt.localeCompare(a.observedAt)).map((item) => (
-              <li key={item.id}><strong>{item.kind.replaceAll('_', ' ')}</strong><span>{item.provider} · {displayTime(item.observedAt)}</span></li>
+              <li key={item.id}><strong>{item.kind.replaceAll('_', ' ')}</strong><span><DataSourceAttribution source={item.provider} /> · {displayTime(item.observedAt)}</span></li>
             ))}
           </ol>
         ) : <p className="analytics-empty">No observations were persisted for this scan.</p>}

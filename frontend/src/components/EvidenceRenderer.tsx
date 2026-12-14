@@ -1,4 +1,5 @@
 import type { Report } from '../lib/types'
+import { DataSourceAttribution } from './DataSourceAttribution'
 
 type Evidence = Report['findings'][number]['evidence'][number]
 
@@ -50,7 +51,7 @@ export function EvidenceRenderer({ evidence }: { evidence: Evidence[] }) {
         <li key={`${item.source}-${item.identifier}-${index}`}>
           <div className="structured-evidence-heading">
             <strong>{formatLabel(item.identifier)}</strong>
-            <span>{item.source} · {new Date(item.timestamp).toLocaleString()}</span>
+            <span><DataSourceAttribution source={item.source} /> · Observed {new Date(item.timestamp).toLocaleString()}</span>
           </div>
           <p>{item.description}</p>
           {item.value !== undefined && <EvidenceValueView value={item.value} unit={item.unit} />}
