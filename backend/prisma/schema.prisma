@@ -70,6 +70,29 @@ enum NotificationStatus {
   failed
 }
 
+enum ObservationKind {
+  market
+  pools
+  trades
+  ohlcv
+  holders
+  token_controls
+  creator
+}
+
+enum AiReportStatus {
+  generating
+  ready
+  failed
+}
+
+enum FindingVerificationStatus {
+  verified
+  provider_reported
+  derived
+  unavailable
+}
+
 /// Web user. Created lazily for Telegram identities (see TelegramAccount.userId)
 /// so Telegram works without mandatory web registration.
 model User {
@@ -155,6 +178,8 @@ model Scan {
   report        InvestigationReport?
   findings      ScanFinding[]
   providerRuns  ProviderRun[]
+  observations  ScanObservation[]
+  aiReports     AiInvestigationReport[]
   job           Job?
   notifications Notification[]
 
@@ -196,6 +221,9 @@ model ScanFinding {
   confidence  Float
   title       String
   description String
+  measuredValue Json?
+  unit        String?
+  verificationStatus FindingVerificationStatus @default(provider_reported)
   limitations Json     @default("[]")
   sourceRefs  Json     @default("[]")
   observedAt  DateTime
@@ -215,10 +243,51 @@ model InvestigationEvidence {
   source      String
   identifier  String
   description String
+  value       Json?
+  unit        String?
   timestamp   DateTime
   createdAt   DateTime    @default(now())
 
   @@index([findingId])
+}
+
+/// Normalized, source-attributed observations captured during a scan.
+/// Provider-specific raw responses are not stored.
+model ScanObservation {
+  id         String          @id @default(cuid())
+  scanId     String
+  scan       Scan            @relation(fields: [scanId], references: [scanId], onDelete: Cascade)
+  kind       ObservationKind
+  provider   String
+  observedAt DateTime
+  data       Json
+  createdAt  DateTime        @default(now())
+
+  @@unique([scanId, kind, provider])
+  @@index([scanId, kind, observedAt])
+}
+
+/// Versioned Gemini interpretation cached against the normalized evidence
+/// hash. Deterministic reports remain independent of this optional record.
+model AiInvestigationReport {
+  id            String        @id @default(cuid())
+  scanId        String
+  scan          Scan          @relation(fields: [scanId], references: [scanId], onDelete: Cascade)
+  version       Int
+  status        AiReportStatus
+  evidenceHash  String
+  model         String
+  promptVersion String
+  content       Json?
+  errorCode     String?
+  generatedAt   DateTime?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  @@unique([scanId, version])
+  @@index([scanId, version])
+  @@index([scanId, evidenceHash])
+  @@index([status, createdAt])
 }
 
 /// Provenance: one row per provider collection attempt, success or failure.

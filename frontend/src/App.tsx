@@ -1,9 +1,11 @@
 import { BrowserRouter, Link, NavLink, Navigate, Outlet, Route, Routes, useNavigate, useParams } from 'react-router-dom'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Activity, ArrowRight, ChevronDown, Clipboard, Clock3, FileSearch, History, LayoutDashboard, LoaderCircle, Menu, Moon, RefreshCw, Search, ShieldCheck, Sun } from 'lucide-react'
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { askReportQuestion, createScan, getReport, getScan, listScans } from './lib/api'
+import { askReportQuestion, createScan, getReport, getScan, listScans, requestAiReport } from './lib/api'
 import { mintAddressSchema, type Report, type ScanResponse, type ScanStatus } from './lib/types'
+import AnalyticsDashboard from './pages/AnalyticsDashboard'
+import { EvidenceRenderer, EvidenceValueView } from './components/EvidenceRenderer'
 import './index.css'
 
 type Theme = 'light' | 'dark'
@@ -491,7 +493,7 @@ function HistoryPage() {
 function FindingCard({ finding }: { finding: Report['findings'][number] }) {
   const [open, setOpen] = useState(false)
   return (
-    <article className={`finding-card ${open ? 'open' : ''}`}>
+    <article className={`finding-card ${open ? 'open' : ''}`} id={`finding-${finding.code}`}>
       <button className="finding-summary" type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
         <StatusBadge status={finding.severity} />
         <div><strong>{finding.title}</strong><p>{finding.description}</p></div>
@@ -503,14 +505,96 @@ function FindingCard({ finding }: { finding: Report['findings'][number] }) {
             <dt>Category</dt><dd>{finding.category}</dd>
             <dt>Rule</dt><dd>{finding.code}</dd>
             <dt>Confidence</dt><dd>{Math.round(finding.confidence * 100)}%</dd>
+            <dt>Verification</dt><dd>{finding.verificationStatus?.replaceAll('_', ' ') ?? 'Provider reported'}</dd>
+            <dt>Measured value</dt><dd><EvidenceValueView value={finding.measuredValue} unit={finding.unit} /></dd>
             <dt>Observed</dt><dd>{formatDate(finding.observedAt)}</dd>
             <dt>Sources</dt><dd>{finding.sourceRefs?.join(', ') || 'No source references provided'}</dd>
           </dl>
           {finding.limitations.length > 0 && <><strong>Limitations</strong><ul>{finding.limitations.map((item) => <li key={item}>{item}</li>)}</ul></>}
-          {finding.evidence.length > 0 && <><strong>Evidence</strong><ul>{finding.evidence.map((item, index) => <li key={index}>{JSON.stringify(item)}</li>)}</ul></>}
+          <strong>Evidence</strong>
+          <EvidenceRenderer evidence={finding.evidence} />
         </div>
       )}
     </article>
+  )
+}
+
+function AiReportPanel({ scanId }: { scanId: string }) {
+  const queryClient = useQueryClient()
+  const query = useQuery({
+    queryKey: ['ai-report', scanId],
+    queryFn: () => requestAiReport(scanId),
+    retry: false,
+    staleTime: 5 * 60_000,
+  })
+  const regenerate = useMutation({
+    mutationFn: () => requestAiReport(scanId, true),
+    onSuccess: (report) => queryClient.setQueryData(['ai-report', scanId], report),
+  })
+
+  const state = query.data
+  const content = state?.status === 'ready' ? state.content : undefined
+  return (
+    <section className="ai-report-card" aria-label="AI investigation report">
+      <div>
+        <p className="ai-report-label">AI interpretation · Evidence-linked</p>
+        <h2>Investigation assessment</h2>
+        <p className="analytics-footnote">The deterministic findings and risk indicator remain the source of measured results. AI explains the available evidence; it does not change the risk indicator.</p>
+      </div>
+      {query.isLoading && <LoadingState text="Preparing an evidence-grounded assessment…" />}
+      {query.isError && (
+        <div className="error-card" role="alert">
+          <strong>AI interpretation is temporarily unavailable</strong>
+          <p>{query.error.message} The deterministic report and detailed evidence are still available below.</p>
+          <button type="button" onClick={() => regenerate.mutate()} disabled={regenerate.isPending}>
+            {regenerate.isPending ? 'Retrying…' : 'Retry AI report'}
+          </button>
+        </div>
+      )}
+      {state?.status === 'failed' && (
+        <div className="error-card" role="status">
+          <strong>{state.errorCode === 'AI_NOT_CONFIGURED' ? 'AI reports are not configured' : 'AI interpretation could not be generated'}</strong>
+          <p>The deterministic evidence report is unaffected. Check the report below or retry the interpretation.</p>
+          {state.errorCode !== 'AI_NOT_CONFIGURED' && <button type="button" onClick={() => regenerate.mutate()} disabled={regenerate.isPending}>{regenerate.isPending ? 'Retrying…' : 'Retry AI report'}</button>}
+        </div>
+      )}
+      {state?.status === 'generating' && <LoadingState text="The AI report is still being generated…" />}
+      {regenerate.isError && <p className="field-error" role="alert">{regenerate.error.message}</p>}
+      {content && (
+        <>
+          <div className="ai-report-claim"><h3>Overall assessment</h3><p>{content.overallAssessment}</p></div>
+          <div className="ai-report-claim"><h3>Executive summary</h3><p>{content.executiveSummary}</p></div>
+          <div className="ai-report-grid">
+            {content.findingExplanations.length > 0 && (
+              <div><h3>Significant indicators</h3><ul className="ai-report-list">
+                {content.findingExplanations.map((item) => (
+                  <li key={item.findingCode}>
+                    <a href={`#finding-${encodeURIComponent(item.findingCode)}`}>{item.findingCode}</a>: {item.explanation}
+                    {item.evidenceRefs.length > 0 && <small>Evidence refs: {item.evidenceRefs.join(', ')}</small>}
+                  </li>
+                ))}
+              </ul></div>
+            )}
+            {content.positiveIndicators.length > 0 && (
+              <div><h3>Verified positive indicators</h3><ul className="ai-report-list">
+                {content.positiveIndicators.map((item) => <li key={item.evidenceRef}>{item.explanation}<small>Evidence: {item.evidenceRef}</small></li>)}
+              </ul></div>
+            )}
+            {content.missingInformation.length > 0 && (
+              <div><h3>Missing information</h3><ul className="ai-report-list">
+                {content.missingInformation.map((item) => <li key={item.category}><strong>{item.category.replaceAll('_', ' ')}</strong>: {item.explanation}</li>)}
+              </ul></div>
+            )}
+            {content.recommendedInvestigations.length > 0 && (
+              <div><h3>Recommended next investigations</h3><ul className="ai-report-list">
+                {content.recommendedInvestigations.map((item, index) => <li key={index}>{item}</li>)}
+              </ul></div>
+            )}
+          </div>
+          <p className="analytics-footnote">Generated with {state?.model ?? 'Gemini'} · {formatDate(state?.generatedAt)} · Version {state?.version ?? 1}</p>
+        </>
+      )}
+    </section>
   )
 }
 
@@ -543,6 +627,10 @@ function ReportPage() {
       </section>
       {report.status === 'partial' && <div className="coverage-notice"><ShieldCheck size={22} /><div><strong>Partial evidence coverage</strong><p>Unavailable areas: {unavailable.length ? unavailable.join(', ') : 'some configured sources'}. This report is incomplete and must not be treated as proof of safety.</p></div></div>}
       {unavailable.length === 0 && report.status === 'completed' && <div className="coverage-notice"><ShieldCheck size={22} /><div><strong>Coverage available</strong><p>Configured coverage areas returned data. Missing findings do not prove the token is safe.</p></div></div>}
+      <AiReportPanel scanId={report.scanId} />
+      <div className="ai-report-actions">
+        <NavLink className="primary-button" to={`/scans/${report.scanId}/analytics`}>Explore detailed investigation <ArrowRight size={17} /></NavLink>
+      </div>
       <section className="ai-question-section">
         <div className="section-heading">
           <div><p className="eyebrow">Evidence assistant</p><h2>Ask about this report</h2></div>
@@ -615,6 +703,7 @@ function App() {
           <Route path="/history" element={<HistoryPage />} />
           <Route path="/scans/:scanId" element={<ScanDetail />} />
           <Route path="/scans/:scanId/report" element={<ReportPage />} />
+          <Route path="/scans/:scanId/analytics" element={<AnalyticsDashboard />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

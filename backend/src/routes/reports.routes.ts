@@ -50,6 +50,9 @@ const reportsRoutes: FastifyPluginAsync = async (fastify) => {
                   confidence: { type: 'number', minimum: 0, maximum: 1 },
                   title: { type: 'string' },
                   description: { type: 'string' },
+                  measuredValue: {},
+                  unit: { type: 'string' },
+                  verificationStatus: { type: 'string', enum: ['verified', 'provider_reported', 'derived', 'unavailable'] },
                   evidence: {
                     type: 'array',
                     items: {
@@ -59,6 +62,8 @@ const reportsRoutes: FastifyPluginAsync = async (fastify) => {
                         source: { type: 'string' },
                         identifier: { type: 'string' },
                         description: { type: 'string' },
+                        value: {},
+                        unit: { type: 'string' },
                         timestamp: { type: 'string', format: 'date-time' },
                       },
                     },

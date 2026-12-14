@@ -8,17 +8,30 @@ export interface Finding {
   confidence: number;
   title: string;
   description: string;
+  measuredValue: EvidenceValue | null;
+  unit?: string;
+  verificationStatus: 'verified' | 'provider_reported' | 'derived' | 'unavailable';
   evidence: EvidenceReference[];
   limitations: string[];
   observedAt: string;
   sourceRefs: string[];
 }
 
+export type EvidenceValue =
+  | string
+  | number
+  | boolean
+  | null
+  | EvidenceValue[]
+  | { [key: string]: EvidenceValue };
+
 export interface EvidenceReference {
   type: 'market' | 'trade' | 'holder' | 'token_control' | 'creator' | 'wallet_relationship';
   source: string;
   identifier: string;
   description: string;
+  value?: EvidenceValue;
+  unit?: string;
   timestamp: string;
 }
 
@@ -30,6 +43,16 @@ export interface AnalysisContext {
   tokenControls?: TokenControlsData;
   creatorData?: CreatorData;
   walletRelationships?: WalletRelationshipData;
+}
+
+export function hasMarketEvidence(snapshot: MarketSnapshot | undefined): boolean {
+  return Boolean(snapshot && [
+    snapshot.priceUsd,
+    snapshot.marketCapUsd,
+    snapshot.fdvUsd,
+    snapshot.liquidityUsd,
+    snapshot.volume24hUsd,
+  ].some((value) => value !== null));
 }
 
 export interface TokenControlsData {
@@ -75,7 +98,7 @@ export interface WalletRelationship {
 export function analyzeMarket(ctx: AnalysisContext): Finding[] {
   const findings: Finding[] = [];
 
-  if (!ctx.marketSnapshot) {
+  if (!ctx.marketSnapshot || !hasMarketEvidence(ctx.marketSnapshot)) {
     findings.push(createFinding(
       'MARKET_DATA_UNAVAILABLE',
       'market',
@@ -100,9 +123,10 @@ export function analyzeMarket(ctx: AnalysisContext): Finding[] {
       0.9,
       'Very low liquidity',
       `Liquidity is $${snapshot.liquidityUsd.toLocaleString()}, which is extremely low.`,
-      [{ type: 'market', source: snapshot.source, identifier: 'liquidity', description: `Liquidity: $${snapshot.liquidityUsd}`, timestamp: snapshot.observedAt }],
+      [{ type: 'market', source: snapshot.source, identifier: 'liquidity', description: `Liquidity: $${snapshot.liquidityUsd}`, value: snapshot.liquidityUsd, unit: 'USD', timestamp: snapshot.observedAt }],
       ['Low liquidity does not necessarily indicate fraud.', 'New tokens naturally start with low liquidity.'],
-      ctx.mint
+      ctx.mint,
+      { measuredValue: snapshot.liquidityUsd, unit: 'USD' }
     ));
   } else if (snapshot.liquidityUsd !== null && snapshot.liquidityUsd < 10000) {
     findings.push(createFinding(
@@ -112,9 +136,10 @@ export function analyzeMarket(ctx: AnalysisContext): Finding[] {
       0.8,
       'Low liquidity',
       `Liquidity is $${snapshot.liquidityUsd.toLocaleString()}, which may cause high slippage.`,
-      [{ type: 'market', source: snapshot.source, identifier: 'liquidity', description: `Liquidity: $${snapshot.liquidityUsd}`, timestamp: snapshot.observedAt }],
+      [{ type: 'market', source: snapshot.source, identifier: 'liquidity', description: `Liquidity: $${snapshot.liquidityUsd}`, value: snapshot.liquidityUsd, unit: 'USD', timestamp: snapshot.observedAt }],
       ['Low liquidity is common for new tokens.', 'Consider slippage tolerance when trading.'],
-      ctx.mint
+      ctx.mint,
+      { measuredValue: snapshot.liquidityUsd, unit: 'USD' }
     ));
   }
 
@@ -129,11 +154,12 @@ export function analyzeMarket(ctx: AnalysisContext): Finding[] {
         'High volume-to-liquidity ratio',
         `24h volume ($${snapshot.volume24hUsd.toLocaleString()}) is ${volumeToLiquidityRatio.toFixed(1)}x liquidity.`,
         [
-          { type: 'market', source: snapshot.source, identifier: 'volume_24h', description: `Volume 24h: $${snapshot.volume24hUsd}`, timestamp: snapshot.observedAt },
-          { type: 'market', source: snapshot.source, identifier: 'liquidity', description: `Liquidity: $${snapshot.liquidityUsd}`, timestamp: snapshot.observedAt },
+          { type: 'market', source: snapshot.source, identifier: 'volume_24h', description: `Volume 24h: $${snapshot.volume24hUsd}`, value: snapshot.volume24hUsd, unit: 'USD', timestamp: snapshot.observedAt },
+          { type: 'market', source: snapshot.source, identifier: 'liquidity', description: `Liquidity: $${snapshot.liquidityUsd}`, value: snapshot.liquidityUsd, unit: 'USD', timestamp: snapshot.observedAt },
         ],
         ['High ratio can indicate wash trading or speculative activity.', 'Ratio alone does not prove manipulation.'],
-        ctx.mint
+        ctx.mint,
+        { measuredValue: volumeToLiquidityRatio, unit: 'x' }
       ));
     }
   }
@@ -149,13 +175,14 @@ export function analyzeMarket(ctx: AnalysisContext): Finding[] {
         0.75,
         'High trader concentration',
         `Only ${tradeStats.uniqueTraders} unique traders generated ${tradeStats.totalTrades} trades.`,
-        [{ type: 'trade', source: ctx.trades[0]?.source ?? 'coingecko', identifier: 'trade_stats', description: `${tradeStats.uniqueTraders} traders, ${tradeStats.totalTrades} trades`, timestamp: ctx.trades[0]?.blockTime ?? new Date().toISOString() }],
+        [{ type: 'trade', source: ctx.trades[0]?.source ?? 'coingecko', identifier: 'trade_stats', description: `${tradeStats.uniqueTraders} traders, ${tradeStats.totalTrades} trades`, value: { uniqueTraders: tradeStats.uniqueTraders, totalTrades: tradeStats.totalTrades }, timestamp: ctx.trades[0]?.blockTime ?? new Date().toISOString() }],
         ['Low trader count is common for new tokens.', 'Concentration does not prove wash trading.'],
-        ctx.mint
+        ctx.mint,
+        { measuredValue: tradeStats.uniqueTraders, unit: 'traders' }
       ));
     }
 
-    if (tradeStats.traderConcentration > 0.5) {
+    if (tradeStats.traderConcentration !== null && tradeStats.traderConcentration > 0.5) {
       findings.push(createFinding(
         'TOP_TRADER_DOMINANCE',
         'market',
@@ -163,9 +190,10 @@ export function analyzeMarket(ctx: AnalysisContext): Finding[] {
         0.8,
         'Single trader dominates volume',
         `Top trader accounts for ${(tradeStats.traderConcentration * 100).toFixed(1)}% of total volume.`,
-        [{ type: 'trade', source: ctx.trades[0]?.source ?? 'coingecko', identifier: 'trader_concentration', description: `Top trader: ${(tradeStats.traderConcentration * 100).toFixed(1)}% of volume`, timestamp: ctx.trades[0]?.blockTime ?? new Date().toISOString() }],
+        [{ type: 'trade', source: ctx.trades[0]?.source ?? 'coingecko', identifier: 'trader_concentration', description: `Top trader: ${(tradeStats.traderConcentration * 100).toFixed(1)}% of volume`, value: tradeStats.traderConcentration * 100, unit: '%', timestamp: ctx.trades[0]?.blockTime ?? new Date().toISOString() }],
         ['Dominance may indicate a single entity controlling the market.', 'Could be a market maker providing liquidity.'],
-        ctx.mint
+        ctx.mint,
+        { measuredValue: tradeStats.traderConcentration * 100, unit: '%' }
       ));
     }
   }
@@ -191,14 +219,17 @@ export function analyzeHolders(ctx: AnalysisContext): Finding[] {
     return findings;
   }
 
-  const totalHolders = ctx.holders.length;
   const topHolder = ctx.holders[0];
   const top10Holders = ctx.holders.slice(0, 10);
 
-  const top1Percentage = topHolder?.percentage ?? 0;
-  const top10Percentage = top10Holders.reduce((sum, h) => sum + h.percentage, 0);
+  const top1Percentage = topHolder?.percentage ?? null;
+  const hasCompleteTop10Percentages = top10Holders.length === 10
+    && top10Holders.every((holder) => holder.percentage !== null);
+  const top10Percentage = hasCompleteTop10Percentages
+    ? top10Holders.reduce((sum, holder) => sum + (holder.percentage ?? 0), 0)
+    : null;
 
-  if (top1Percentage > 50) {
+  if (top1Percentage !== null && top1Percentage > 50) {
     findings.push(createFinding(
       'HOLDER_CONCENTRATION_EXTREME',
       'holders',
@@ -206,11 +237,12 @@ export function analyzeHolders(ctx: AnalysisContext): Finding[] {
       0.85,
       'Extreme holder concentration',
       `Top holder owns ${top1Percentage.toFixed(1)}% of supply.`,
-      [{ type: 'holder', source: topHolder.source, identifier: 'top_holder', description: `Top holder: ${top1Percentage.toFixed(1)}%`, timestamp: new Date().toISOString() }],
+      [{ type: 'holder', source: topHolder.source, identifier: 'top_holder', description: `Top holder: ${top1Percentage.toFixed(1)}%`, value: top1Percentage, unit: '%', timestamp: new Date().toISOString() }],
       ['Concentration at token account level, not necessarily owner level.', 'May be a pool or exchange address.'],
-      ctx.mint
+      ctx.mint,
+      { measuredValue: top1Percentage, unit: '%' }
     ));
-  } else if (top1Percentage > 20) {
+  } else if (top1Percentage !== null && top1Percentage > 20) {
     findings.push(createFinding(
       'HOLDER_CONCENTRATION_HIGH',
       'holders',
@@ -218,13 +250,14 @@ export function analyzeHolders(ctx: AnalysisContext): Finding[] {
       0.75,
       'High holder concentration',
       `Top holder owns ${top1Percentage.toFixed(1)}% of supply.`,
-      [{ type: 'holder', source: topHolder.source, identifier: 'top_holder', description: `Top holder: ${top1Percentage.toFixed(1)}%`, timestamp: new Date().toISOString() }],
+      [{ type: 'holder', source: topHolder.source, identifier: 'top_holder', description: `Top holder: ${top1Percentage.toFixed(1)}%`, value: top1Percentage, unit: '%', timestamp: new Date().toISOString() }],
       ['Concentration at token account level, not necessarily owner level.', 'May be a pool or exchange address.'],
-      ctx.mint
+      ctx.mint,
+      { measuredValue: top1Percentage, unit: '%' }
     ));
   }
 
-  if (top10Percentage > 90) {
+  if (top10Percentage !== null && top10Percentage > 90) {
     findings.push(createFinding(
       'TOP10_HOLDER_CONCENTRATION',
       'holders',
@@ -232,25 +265,42 @@ export function analyzeHolders(ctx: AnalysisContext): Finding[] {
       0.8,
       'Top 10 holders control majority',
       `Top 10 holders control ${top10Percentage.toFixed(1)}% of supply.`,
-      [{ type: 'holder', source: top10Holders[0]?.source ?? 'coingecko', identifier: 'top10_holders', description: `Top 10: ${top10Percentage.toFixed(1)}%`, timestamp: new Date().toISOString() }],
+      [{ type: 'holder', source: top10Holders[0]?.source ?? 'coingecko', identifier: 'top10_holders', description: `Top 10: ${top10Percentage.toFixed(1)}%`, value: top10Percentage, unit: '%', timestamp: new Date().toISOString() }],
       ['Concentration at token account level.', 'Pool and exchange addresses may be included.'],
-      ctx.mint
+      ctx.mint,
+      { measuredValue: top10Percentage, unit: '%' }
     ));
   }
 
   const contractHolders = ctx.holders.filter(h => h.isContract);
   if (contractHolders.length > 0) {
-    const contractPercentage = contractHolders.reduce((sum, h) => sum + h.percentage, 0);
+    const knownContractPercentages = contractHolders.flatMap((holder) =>
+      holder.percentage === null ? [] : [holder.percentage]
+    );
+    const contractPercentage = knownContractPercentages.length > 0
+      ? knownContractPercentages.reduce((sum, value) => sum + value, 0)
+      : null;
     findings.push(createFinding(
       'CONTRACT_HOLDERS_DETECTED',
       'holders',
       'info',
       0.9,
       'Contract addresses hold tokens',
-      `${contractHolders.length} contract addresses hold ${contractPercentage.toFixed(1)}% of supply.`,
-      contractHolders.map(h => ({ type: 'holder', source: h.source, identifier: 'contract_holder', description: `Contract ${h.wallet}: ${h.percentage.toFixed(2)}%`, timestamp: new Date().toISOString() })),
+      contractPercentage === null
+        ? `${contractHolders.length} provider-classified program/contract account(s) were reported; percentages were unavailable.`
+        : `${contractHolders.length} provider-classified program/contract account(s) hold ${contractPercentage.toFixed(1)}% of supply.`,
+      contractHolders.map(h => ({
+        type: 'holder',
+        source: h.source,
+        identifier: 'contract_holder',
+        description: h.percentage === null ? `Provider-classified account ${h.wallet}; balance percentage unavailable.` : `Provider-classified account ${h.wallet}: ${h.percentage.toFixed(2)}%`,
+        value: h.percentage,
+        unit: h.percentage === null ? undefined : '%',
+        timestamp: new Date().toISOString(),
+      })),
       ['Contract holders are typically pools, bridges, or programs.', 'Not inherently suspicious.'],
-      ctx.mint
+      ctx.mint,
+      { measuredValue: contractPercentage, unit: contractPercentage === null ? undefined : '%' }
     ));
   }
 
@@ -283,9 +333,10 @@ export function analyzeTokenControls(ctx: AnalysisContext): Finding[] {
       0.95,
       'Mint authority is active',
       `Mint authority: ${ctx.tokenControls.mintAuthority}. New tokens can be created.`,
-      [{ type: 'token_control', source: ctx.tokenControls.source, identifier: 'mint_authority', description: `Mint authority: ${ctx.tokenControls.mintAuthority}`, timestamp: ctx.tokenControls.observedAt }],
+      [{ type: 'token_control', source: ctx.tokenControls.source, identifier: 'mint_authority', description: `Mint authority: ${ctx.tokenControls.mintAuthority}`, value: ctx.tokenControls.mintAuthority, timestamp: ctx.tokenControls.observedAt }],
       ['Active mint authority allows supply inflation.', 'Many legitimate tokens retain mint authority initially.'],
-      ctx.mint
+      ctx.mint,
+      { measuredValue: ctx.tokenControls.mintAuthority }
     ));
   }
 
@@ -297,9 +348,10 @@ export function analyzeTokenControls(ctx: AnalysisContext): Finding[] {
       0.9,
       'Freeze authority is active',
       `Freeze authority: ${ctx.tokenControls.freezeAuthority}. Token accounts can be frozen.`,
-      [{ type: 'token_control', source: ctx.tokenControls.source, identifier: 'freeze_authority', description: `Freeze authority: ${ctx.tokenControls.freezeAuthority}`, timestamp: ctx.tokenControls.observedAt }],
+      [{ type: 'token_control', source: ctx.tokenControls.source, identifier: 'freeze_authority', description: `Freeze authority: ${ctx.tokenControls.freezeAuthority}`, value: ctx.tokenControls.freezeAuthority, timestamp: ctx.tokenControls.observedAt }],
       ['Freeze authority can prevent transfers from specific accounts.', 'Common in regulated tokens or early-stage projects.'],
-      ctx.mint
+      ctx.mint,
+      { measuredValue: ctx.tokenControls.freezeAuthority }
     ));
   }
 
@@ -338,9 +390,10 @@ export function analyzeCreator(ctx: AnalysisContext): Finding[] {
         `Creator has ${ruggedCount} previous launch(es) that rugged.`,
         ctx.creatorData.previousLaunches
           .filter(l => l.outcome === 'rugged')
-          .map(l => ({ type: 'creator', source: ctx.creatorData!.source, identifier: 'rugged_launch', description: `Rugged: ${l.mint} (${l.launchTime})`, timestamp: l.launchTime })),
+          .map(l => ({ type: 'creator', source: ctx.creatorData!.source, identifier: 'rugged_launch', description: `Rugged: ${l.mint} (${l.launchTime})`, value: { mint: l.mint, launchTime: l.launchTime, outcome: l.outcome }, timestamp: l.launchTime })),
         ['Past rugged launches do not guarantee current token will rug.', 'Creator address does not prove real-world identity.'],
-        ctx.mint
+        ctx.mint,
+        { measuredValue: ruggedCount, unit: 'launches' }
       ));
     }
 
@@ -354,9 +407,10 @@ export function analyzeCreator(ctx: AnalysisContext): Finding[] {
         `Creator has ${inactiveCount} previous launch(es) with little activity.`,
         ctx.creatorData.previousLaunches
           .filter(l => l.outcome === 'inactive')
-          .map(l => ({ type: 'creator', source: ctx.creatorData!.source, identifier: 'inactive_launch', description: `Inactive: ${l.mint} (${l.launchTime})`, timestamp: l.launchTime })),
+          .map(l => ({ type: 'creator', source: ctx.creatorData!.source, identifier: 'inactive_launch', description: `Inactive: ${l.mint} (${l.launchTime})`, value: { mint: l.mint, launchTime: l.launchTime, outcome: l.outcome }, timestamp: l.launchTime })),
         ['Multiple inactive launches may indicate spray-and-pray strategy.', 'Not inherently malicious.'],
-        ctx.mint
+        ctx.mint,
+        { measuredValue: inactiveCount, unit: 'launches' }
       ));
     }
   }
@@ -380,7 +434,7 @@ export function analyzeWalletRelationships(ctx: AnalysisContext): Finding[] {
       0.7,
       'Wallets share common funder',
       `${commonFunder.length} wallet pair(s) appear to share a funding source.`,
-      commonFunder.map(r => ({ type: 'wallet_relationship', source: ctx.walletRelationships!.source, identifier: 'common_funder', description: `${r.walletA} <-> ${r.walletB}: common funder`, timestamp: ctx.walletRelationships!.observedAt })),
+      commonFunder.map(r => ({ type: 'wallet_relationship', source: ctx.walletRelationships!.source, identifier: 'common_funder', description: `${r.walletA} <-> ${r.walletB}: common funder`, value: { walletA: r.walletA, walletB: r.walletB, type: r.type, strength: r.strength, evidence: r.evidence }, timestamp: ctx.walletRelationships!.observedAt })),
       ['Common funder does not prove common ownership.', 'Could be exchange, bridge, or service.'],
       ctx.mint
     ));
@@ -395,7 +449,7 @@ export function analyzeWalletRelationships(ctx: AnalysisContext): Finding[] {
       0.65,
       'Coordinated trading timing detected',
       `${coordinatedTiming.length} wallet pair(s) show suspiciously similar timing patterns.`,
-      coordinatedTiming.map(r => ({ type: 'wallet_relationship', source: ctx.walletRelationships!.source, identifier: 'coordinated_timing', description: `${r.walletA} <-> ${r.walletB}: coordinated timing`, timestamp: ctx.walletRelationships!.observedAt })),
+      coordinatedTiming.map(r => ({ type: 'wallet_relationship', source: ctx.walletRelationships!.source, identifier: 'coordinated_timing', description: `${r.walletA} <-> ${r.walletB}: coordinated timing`, value: { walletA: r.walletA, walletB: r.walletB, type: r.type, strength: r.strength, evidence: r.evidence }, timestamp: ctx.walletRelationships!.observedAt })),
       ['Similar timing does not prove coordination.', 'Could be bot activity or shared strategy.'],
       ctx.mint
     ));
@@ -427,7 +481,8 @@ function createFinding(
   description: string,
   evidence: EvidenceReference[],
   limitations: string[],
-  mint: string
+  mint: string,
+  measurement: { measuredValue: EvidenceValue | null; unit?: string } = { measuredValue: null }
 ): Finding {
   return {
     code,
@@ -436,6 +491,9 @@ function createFinding(
     confidence,
     title,
     description,
+    measuredValue: measurement.measuredValue,
+    unit: measurement.unit,
+    verificationStatus: code.endsWith('_UNAVAILABLE') ? 'unavailable' : 'provider_reported',
     evidence,
     limitations,
     observedAt: new Date().toISOString(),
@@ -444,7 +502,7 @@ function createFinding(
 }
 
 export function calculateRiskIndicator(findings: Finding[]): 'low' | 'medium' | 'high' | 'unknown' {
-  if (findings.length === 0) return 'unknown';
+  if (!findings.some((finding) => finding.severity !== 'info')) return 'unknown';
 
   const highCount = findings.filter(f => f.severity === 'high').length;
   const mediumCount = findings.filter(f => f.severity === 'medium').length;
@@ -459,7 +517,7 @@ export function calculateDataCompleteness(ctx: AnalysisContext): number {
   let available = 0;
   let total = 5;
 
-  if (ctx.marketSnapshot) available++;
+  if (hasMarketEvidence(ctx.marketSnapshot)) available++;
   if (ctx.trades && ctx.trades.length > 0) available++;
   if (ctx.holders && ctx.holders.length > 0) available++;
   if (ctx.tokenControls) available++;

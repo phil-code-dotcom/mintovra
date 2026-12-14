@@ -34,6 +34,7 @@ const envSchema = z.object({
     (v) => (v === '' || v === undefined ? undefined : v),
     z.string().default('gemini-3.5-flash-lite')
   ),
+  GEMINI_REPORTS_PER_DAY: z.coerce.number().int().min(1).default(20),
 
   RUGCHECK_API_BASE_URL: z.string().url().default('https://api.rugcheck.xyz'),
   COINGECKO_API_BASE_URL: z.string().url().default('https://pro-api.coingecko.com'),

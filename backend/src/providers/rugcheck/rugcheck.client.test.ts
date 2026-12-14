@@ -83,8 +83,11 @@ describe('RugCheckClient real-shape mapping (regression)', () => {
     expect(holders).toHaveLength(1);
     expect(holders[0]).toMatchObject({
       wallet: '2vPvEovB1gw8bAUqasThEv6YMAdJ77AU3RxiUNqknEiw',
-      tokenAccount: '51yZyDSnec4xnUv7XLRVYcDyV4x3wUtzrDcRaYbmQU5j',
+      tokenAccount: null,
+      ownerAddress: '51yZyDSnec4xnUv7XLRVYcDyV4x3wUtzrDcRaYbmQU5j',
       amount: '9147095173273.73143',
+      isContract: null,
+      accountClassification: 'unknown',
       source: 'rugcheck',
     });
     expect(holders[0]?.percentage).toBeCloseTo(10.395);

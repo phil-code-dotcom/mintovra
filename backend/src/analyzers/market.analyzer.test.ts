@@ -33,9 +33,21 @@ describe('analyzers (determinism + unavailable-data honesty)', () => {
   });
 
   it('maps finding severities to risk indicators', () => {
-    const base = { category: 'market', confidence: 0.9, title: 't', description: 'd', evidence: [], limitations: [], observedAt: new Date().toISOString(), sourceRefs: [] };
+    const base = {
+      category: 'market',
+      confidence: 0.9,
+      title: 't',
+      description: 'd',
+      measuredValue: null,
+      verificationStatus: 'provider_reported' as const,
+      evidence: [],
+      limitations: [],
+      observedAt: new Date().toISOString(),
+      sourceRefs: [],
+    };
     expect(calculateRiskIndicator([])).toBe('unknown');
-    expect(calculateRiskIndicator([{ ...base, code: 'X', severity: 'info' }])).toBe('low');
+    expect(calculateRiskIndicator([{ ...base, code: 'X', severity: 'info' }])).toBe('unknown');
+    expect(calculateRiskIndicator([{ ...base, code: 'Z', severity: 'low' }])).toBe('low');
     expect(calculateRiskIndicator([{ ...base, code: 'Y', severity: 'high' }])).toBe('high');
   });
 
@@ -44,16 +56,37 @@ describe('analyzers (determinism + unavailable-data honesty)', () => {
       mint: MINT,
       holders: [{
         wallet: 'holder1',
-        tokenAccount: 'holder1',
+        tokenAccount: null,
+        ownerAddress: null,
         amount: '100',
         percentage: 33,
         rank: 1,
-        isContract: false,
+        isContract: null,
+        accountClassification: 'unknown',
         source: 'rugcheck',
       }],
     });
 
     const holderFinding = findings.find((finding) => finding.code === 'HOLDER_CONCENTRATION_HIGH');
     expect(holderFinding?.evidence[0]?.source).toBe('rugcheck');
+  });
+
+  it('does not claim top-10 concentration when fewer than ten holders are observed', () => {
+    const findings = runAllAnalyzers({
+      mint: MINT,
+      holders: Array.from({ length: 9 }, (_, index) => ({
+        wallet: `holder_${index}`,
+        tokenAccount: null,
+        ownerAddress: null,
+        amount: '100',
+        percentage: 10,
+        rank: index + 1,
+        isContract: null,
+        accountClassification: 'unknown' as const,
+        source: 'coingecko',
+      })),
+    });
+
+    expect(findings.some((finding) => finding.code === 'TOP10_HOLDER_CONCENTRATION')).toBe(false);
   });
 });

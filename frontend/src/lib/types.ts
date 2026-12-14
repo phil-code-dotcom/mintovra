@@ -81,7 +81,18 @@ export const reportSchema = z.object({
     confidence: z.number(),
     title: z.string(),
     description: z.string(),
-    evidence: z.array(z.record(z.string(), z.unknown())),
+    measuredValue: z.unknown().nullable().optional(),
+    unit: z.string().optional(),
+    verificationStatus: z.enum(['verified', 'provider_reported', 'derived', 'unavailable']).optional(),
+    evidence: z.array(z.object({
+      type: z.string(),
+      source: z.string(),
+      identifier: z.string(),
+      description: z.string(),
+      value: z.unknown().optional(),
+      unit: z.string().optional(),
+      timestamp: z.string(),
+    }).passthrough()),
     limitations: z.array(z.string()),
     observedAt: z.string().optional(),
     sourceRefs: z.array(z.string()).optional(),
@@ -96,6 +107,59 @@ export const reportSchema = z.object({
 })
 
 export type Report = z.infer<typeof reportSchema>
+
+export const aiInvestigationContentSchema = z.object({
+  overallAssessment: z.string(),
+  executiveSummary: z.string(),
+  findingExplanations: z.array(z.object({
+    findingCode: z.string(),
+    explanation: z.string(),
+    evidenceRefs: z.array(z.string()),
+  })),
+  positiveIndicators: z.array(z.object({
+    evidenceRef: z.string(),
+    explanation: z.string(),
+  })),
+  missingInformation: z.array(z.object({
+    category: z.string(),
+    explanation: z.string(),
+  })),
+  recommendedInvestigations: z.array(z.string()),
+})
+
+export const aiReportSchema = z.object({
+  scanId: z.string(),
+  status: z.enum(['generating', 'ready', 'failed']),
+  version: z.number().optional(),
+  model: z.string().optional(),
+  promptVersion: z.string().optional(),
+  generatedAt: z.string().optional(),
+  content: aiInvestigationContentSchema.optional(),
+  errorCode: z.string().optional(),
+})
+
+export type AiReport = z.infer<typeof aiReportSchema>
+
+export const analyticsSchema = z.object({
+  scanId: z.string(),
+  mintAddress: z.string(),
+  observations: z.array(z.object({
+    id: z.string(),
+    kind: z.string(),
+    provider: z.string(),
+    observedAt: z.string(),
+    data: z.unknown(),
+  })),
+  sources: z.array(z.object({
+    provider: z.string(),
+    endpoint: z.string().optional(),
+    status: z.enum(['success', 'error', 'unavailable']),
+    errorCode: z.string().optional(),
+    durationMs: z.number().optional(),
+  })),
+})
+
+export type Analytics = z.infer<typeof analyticsSchema>
 
 export const reportExplanationSchema = z.object({
   scanId: z.string(),

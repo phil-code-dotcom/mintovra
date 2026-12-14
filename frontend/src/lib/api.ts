@@ -1,11 +1,15 @@
 import { z } from 'zod'
 import {
   createScanResponseSchema,
+  aiReportSchema,
+  analyticsSchema,
   reportSchema,
   reportExplanationSchema,
   scanListSchema,
   scanResponseSchema,
   type CreateScanResponse,
+  type AiReport,
+  type Analytics,
   type Report,
   type ReportExplanation,
   type ScanList,
@@ -104,4 +108,17 @@ export async function askReportQuestion(scanId: string, question: string): Promi
     method: 'POST',
     body: JSON.stringify({ question }),
   }, reportExplanationSchema)
+}
+
+export async function requestAiReport(scanId: string, regenerate = false): Promise<AiReport> {
+  return request(`/api/v1/scans/${encodeURIComponent(scanId)}/ai-report`, {
+    method: 'POST',
+    body: JSON.stringify({ regenerate }),
+  }, aiReportSchema)
+}
+
+export async function getInvestigationAnalytics(scanId: string): Promise<Analytics> {
+  return request(`/api/v1/scans/${encodeURIComponent(scanId)}/analytics`, {
+    method: 'GET',
+  }, analyticsSchema)
 }

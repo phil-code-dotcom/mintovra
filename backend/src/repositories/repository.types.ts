@@ -1,5 +1,6 @@
 import type { Finding } from '../analyzers/market.analyzer.js';
 import type { ScanReport } from '../analyzers/risk-engine/rules.js';
+import type { Prisma } from '@prisma/client';
 
 export type { Finding, ScanReport };
 
@@ -96,6 +97,45 @@ export interface ProviderRunInput {
   durationMs?: number;
 }
 
+export type ObservationKind =
+  | 'market' | 'pools' | 'trades' | 'ohlcv' | 'holders' | 'token_controls' | 'creator';
+
+export interface ScanObservationInput {
+  scanId: string;
+  kind: ObservationKind;
+  provider: string;
+  observedAt: Date;
+  data: Prisma.InputJsonValue;
+}
+
+export interface ScanObservationDto {
+  id: string;
+  scanId: string;
+  kind: ObservationKind;
+  provider: string;
+  observedAt: Date;
+  data: Prisma.JsonValue;
+}
+
+export type AiReportStatusValue = 'generating' | 'ready' | 'failed';
+
+export interface AiReportInput {
+  scanId: string;
+  version: number;
+  status: AiReportStatusValue;
+  evidenceHash: string;
+  model: string;
+  promptVersion: string;
+  content?: Prisma.InputJsonValue;
+  errorCode?: string;
+  generatedAt?: Date;
+}
+
+export interface AiReportDto extends AiReportInput {
+  id: string;
+  createdAt: Date;
+}
+
 export interface TelegramAccountDto {
   id: string;
   telegramUserId: bigint;
@@ -130,6 +170,13 @@ export interface ReportRepository {
   createWithFindings(report: ScanReport): Promise<void>;
   findByScanId(scanId: string): Promise<ScanReport | null>;
   recordProviderRun(input: ProviderRunInput): Promise<void>;
+  listProviderRuns(scanId: string): Promise<ProviderRunInput[]>;
+  saveObservations(inputs: ScanObservationInput[]): Promise<void>;
+  findObservations(scanId: string): Promise<ScanObservationDto[]>;
+  findAiReport(scanId: string, evidenceHash?: string): Promise<AiReportDto | null>;
+  createAiReport(input: AiReportInput): Promise<AiReportDto>;
+  updateAiReport(id: string, input: Pick<AiReportInput, 'status' | 'content' | 'errorCode' | 'generatedAt'>): Promise<AiReportDto>;
+  countAiReportsSince(since: Date): Promise<number>;
 }
 
 export interface JobRepository {

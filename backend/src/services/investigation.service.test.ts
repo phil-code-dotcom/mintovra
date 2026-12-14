@@ -3,8 +3,8 @@ import { InvestigationService } from './investigation.service.js';
 import type { GeminiExplanationService } from './ai-explanation.service.js';
 import type { ScanReport } from '../analyzers/risk-engine/rules.js';
 import type {
-  CreateScanInput, JobRepository, NotificationRepository, ProviderRunInput,
-  ReportRepository, ScanDto, ScanListFilter, ScanRepository, ScanUpdate,
+  AiReportDto, AiReportInput, CreateScanInput, JobRepository, NotificationRepository, ProviderRunInput,
+  ReportRepository, ScanDto, ScanListFilter, ScanObservationDto, ScanObservationInput, ScanRepository, ScanUpdate,
   TelegramAccountDto, TokenDto, TokenRepository, UserRepository,
 } from '../repositories/repository.types.js';
 
@@ -73,6 +73,8 @@ class FakeScanRepository implements ScanRepository {
 class FakeReportRepository implements ReportRepository {
   reports = new Map<string, ScanReport>();
   runs: ProviderRunInput[] = [];
+  observations: ScanObservationDto[] = [];
+  aiReports: AiReportDto[] = [];
 
   async createWithFindings(report: ScanReport): Promise<void> {
     this.reports.set(report.scanId, report);
@@ -82,6 +84,58 @@ class FakeReportRepository implements ReportRepository {
   }
   async recordProviderRun(input: ProviderRunInput): Promise<void> {
     this.runs.push(input);
+  }
+  async listProviderRuns(scanId: string): Promise<ProviderRunInput[]> {
+    return this.runs.filter((run) => run.scanId === scanId);
+  }
+  async saveObservations(inputs: ScanObservationInput[]): Promise<void> {
+    for (const input of inputs) {
+      const existing = this.observations.findIndex((row) =>
+        row.scanId === input.scanId && row.kind === input.kind && row.provider === input.provider
+      );
+      const value: ScanObservationDto = {
+        id: `observation_${input.kind}`,
+        scanId: input.scanId,
+        kind: input.kind,
+        provider: input.provider,
+        observedAt: input.observedAt,
+        data: input.data,
+      };
+      if (existing >= 0) this.observations[existing] = value;
+      else this.observations.push(value);
+    }
+  }
+  async findObservations(scanId: string): Promise<ScanObservationDto[]> {
+    return this.observations.filter((row) => row.scanId === scanId);
+  }
+  async findAiReport(scanId: string, evidenceHash?: string): Promise<AiReportDto | null> {
+    const records = this.aiReports.filter((row) =>
+      row.scanId === scanId && (!evidenceHash || row.evidenceHash === evidenceHash)
+    );
+    return records.sort((a, b) => b.version - a.version)[0] ?? null;
+  }
+  async createAiReport(input: AiReportInput): Promise<AiReportDto> {
+    const row: AiReportDto = {
+      ...input,
+      id: `ai_${this.aiReports.length + 1}`,
+      createdAt: new Date(),
+    };
+    this.aiReports.push(row);
+    return row;
+  }
+  async updateAiReport(id: string, input: Pick<AiReportInput, 'status' | 'content' | 'errorCode' | 'generatedAt'>): Promise<AiReportDto> {
+    const index = this.aiReports.findIndex((row) => row.id === id);
+    if (index < 0) throw new Error('unknown AI report');
+    const current = this.aiReports[index]!;
+    const updated: AiReportDto = {
+      ...current,
+      ...input,
+    };
+    this.aiReports[index] = updated;
+    return updated;
+  }
+  async countAiReportsSince(since: Date): Promise<number> {
+    return this.aiReports.filter((row) => row.createdAt >= since).length;
   }
 }
 
@@ -174,7 +228,10 @@ function sampleReport(scanId: string): ScanReport {
     findings: [{
       code: 'LIQUIDITY_LOW', category: 'market', severity: 'medium', confidence: 0.8,
       title: 'Low liquidity', description: 'Liquidity is low.',
-      evidence: [{ type: 'market', source: 'coingecko', identifier: 'liquidity', description: 'Liquidity: $5000', timestamp: new Date().toISOString() }],
+      measuredValue: 5000,
+      unit: 'USD',
+      verificationStatus: 'provider_reported',
+      evidence: [{ type: 'market', source: 'coingecko', identifier: 'liquidity', description: 'Liquidity: $5000', value: 5000, unit: 'USD', timestamp: new Date().toISOString() }],
       limitations: ['Low liquidity is common for new tokens.'],
       observedAt: new Date().toISOString(), sourceRefs: ['coingecko:liquidity'],
     }],
@@ -324,5 +381,50 @@ describe('InvestigationService token overview + notifications + AI', () => {
     const scan = await service.createInvestigation({ mintAddress: MINT });
     await expect(service.askInvestigationQuestion(scan.scanId, ' hi '))
       .rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+  });
+
+  it('generates and caches an AI report without changing deterministic findings', async () => {
+    let generationCount = 0;
+    const gemini = {
+      generateInvestigationReport: async () => {
+        generationCount++;
+        return {
+          overallAssessment: 'The available evidence includes a liquidity signal.',
+          executiveSummary: 'The deterministic report contains one market finding.',
+          findingExplanations: [{
+            findingCode: 'LIQUIDITY_LOW',
+            explanation: 'The reported liquidity is below the rule threshold.',
+            evidenceRefs: ['finding:LIQUIDITY_LOW:0'],
+          }],
+          positiveIndicators: [],
+          missingInformation: [],
+          recommendedInvestigations: ['Review later liquidity observations.'],
+        };
+      },
+    } as unknown as GeminiExplanationService;
+    const { service, scans } = makeService(gemini);
+    const scan = await service.createInvestigation({ mintAddress: MINT });
+    await service.updateInvestigationStatus(scan.scanId, 'completed');
+    const deterministic = sampleReport(scan.scanId);
+    await service.persistReport(deterministic);
+    await service.persistObservations([{
+      scanId: scan.scanId,
+      kind: 'market',
+      provider: 'coingecko',
+      observedAt: new Date(),
+      data: { liquidityUsd: 5000 },
+    }]);
+
+    const generated = await service.generateAiInvestigationReport(scan.scanId);
+    const cached = await service.generateAiInvestigationReport(scan.scanId);
+
+    expect(generated.status).toBe('ready');
+    expect(cached.status).toBe('ready');
+    expect(generationCount).toBe(1);
+    expect(await service.getInvestigationReport(scan.scanId)).toMatchObject({
+      summary: { riskIndicator: 'medium' },
+      findings: [{ code: 'LIQUIDITY_LOW' }],
+    });
+    expect(scans.scans.get(scan.scanId)?.status).toBe('completed');
   });
 });

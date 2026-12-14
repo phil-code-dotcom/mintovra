@@ -1,4 +1,4 @@
-import { Finding, AnalysisContext, calculateRiskIndicator, calculateDataCompleteness } from '../market.analyzer.js';
+import { Finding, AnalysisContext, calculateRiskIndicator, calculateDataCompleteness, hasMarketEvidence } from '../market.analyzer.js';
 
 export interface RulesetVersion {
   version: string;
@@ -89,7 +89,7 @@ export function generateReport(
     },
     findings,
     coverage: {
-      market: !!ctx.marketSnapshot,
+      market: hasMarketEvidence(ctx.marketSnapshot),
       holders: !!(ctx.holders && ctx.holders.length > 0),
       tokenControls: !!ctx.tokenControls,
       creator: !!(ctx.creatorData?.creatorAddress),

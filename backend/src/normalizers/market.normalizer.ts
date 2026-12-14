@@ -23,14 +23,14 @@ export interface TradeRecord {
   trader: string;
   side: 'buy' | 'sell';
   amount: string;
-  amountUsd: number;
-  priceUsd: number;
+  amountUsd: number | null;
+  priceUsd: number | null;
   blockTime: string;
   poolAddress: string;
   source: string;
 }
 
-export function poolToMarketSnapshot(pool: NormalizedPool): MarketSnapshot {
+export function poolToMarketSnapshot(pool: NormalizedPool, observedAt = new Date().toISOString()): MarketSnapshot {
   return {
     mint: pool.mint,
     poolAddress: pool.poolAddress,
@@ -44,7 +44,7 @@ export function poolToMarketSnapshot(pool: NormalizedPool): MarketSnapshot {
     priceChange24h: pool.priceChange24h,
     fdvUsd: null,
     marketCapUsd: null,
-    observedAt: new Date().toISOString(),
+    observedAt,
     source: pool.source,
   };
 }
@@ -65,26 +65,32 @@ export function tradesToTradeRecords(trades: NormalizedTrade[]): TradeRecord[] {
 }
 
 export function aggregateMarketData(
+  mint: string,
   token: { priceUsd: number | null; marketCapUsd: number | null; fdvUsd: number | null; volume24hUsd: number | null; priceChange24h: number | null } | null,
   pools: NormalizedPool[],
-  trades: NormalizedTrade[]
+  observedAt: string
 ): MarketSnapshot {
-  const primaryPool = pools[0];
+  const sortedPools = [...pools].sort((a, b) => (b.liquidityUsd ?? -1) - (a.liquidityUsd ?? -1));
+  const primaryPool = sortedPools[0];
+  const sumAvailable = (values: Array<number | null>): number | null => {
+    const available = values.filter((value): value is number => value !== null);
+    return available.length > 0 ? available.reduce((sum, value) => sum + value, 0) : null;
+  };
 
   return {
-    mint: primaryPool?.mint ?? '',
+    mint,
     poolAddress: primaryPool?.poolAddress ?? null,
     priceUsd: token?.priceUsd ?? null,
-    liquidityUsd: primaryPool?.liquidityUsd ?? null,
-    volume24hUsd: token?.volume24hUsd ?? primaryPool?.volume24hUsd ?? null,
-    volume1hUsd: primaryPool?.volume1hUsd ?? null,
+    liquidityUsd: sumAvailable(pools.map((pool) => pool.liquidityUsd)),
+    volume24hUsd: token?.volume24hUsd ?? sumAvailable(pools.map((pool) => pool.volume24hUsd)),
+    volume1hUsd: sumAvailable(pools.map((pool) => pool.volume1hUsd)),
     priceChange1h: primaryPool?.priceChange1h ?? null,
     priceChange6h: primaryPool?.priceChange6h ?? null,
     priceChange12h: primaryPool?.priceChange12h ?? null,
     priceChange24h: token?.priceChange24h ?? primaryPool?.priceChange24h ?? null,
     fdvUsd: token?.fdvUsd ?? null,
     marketCapUsd: token?.marketCapUsd ?? null,
-    observedAt: new Date().toISOString(),
+    observedAt,
     source: 'coingecko',
   };
 }
@@ -98,9 +104,9 @@ export function calculateTradeStats(trades: TradeRecord[]) {
       sellVolumeUsd: 0,
       buyTradeCount: 0,
       sellTradeCount: 0,
-      avgTradeSizeUsd: 0,
-      largestTradeUsd: 0,
-      traderConcentration: 0,
+      avgTradeSizeUsd: null,
+      largestTradeUsd: null,
+      traderConcentration: null,
     };
   }
 
@@ -108,19 +114,29 @@ export function calculateTradeStats(trades: TradeRecord[]) {
   const buyTrades = trades.filter(t => t.side === 'buy');
   const sellTrades = trades.filter(t => t.side === 'sell');
 
-  const buyVolumeUsd = buyTrades.reduce((sum, t) => sum + t.amountUsd, 0);
-  const sellVolumeUsd = sellTrades.reduce((sum, t) => sum + t.amountUsd, 0);
+  const buyVolumeUsd = buyTrades.every((trade) => trade.amountUsd !== null)
+    ? buyTrades.reduce((sum, trade) => sum + (trade.amountUsd ?? 0), 0)
+    : null;
+  const sellVolumeUsd = sellTrades.every((trade) => trade.amountUsd !== null)
+    ? sellTrades.reduce((sum, trade) => sum + (trade.amountUsd ?? 0), 0)
+    : null;
+  const hasCompleteVolume = buyVolumeUsd !== null && sellVolumeUsd !== null;
 
   const traderVolumes = new Map<string, number>();
   for (const trade of trades) {
+    if (trade.amountUsd === null) continue;
     const current = traderVolumes.get(trade.trader) ?? 0;
     traderVolumes.set(trade.trader, current + trade.amountUsd);
   }
 
   const sortedVolumes = Array.from(traderVolumes.values()).sort((a, b) => b - a);
   const topTraderVolume = sortedVolumes[0] ?? 0;
-  const totalVolume = buyVolumeUsd + sellVolumeUsd;
-  const traderConcentration = totalVolume > 0 ? topTraderVolume / totalVolume : 0;
+  const totalVolume = buyVolumeUsd !== null && sellVolumeUsd !== null
+    ? buyVolumeUsd + sellVolumeUsd
+    : null;
+  const traderConcentration = totalVolume !== null && totalVolume > 0
+    ? topTraderVolume / totalVolume
+    : null;
 
   return {
     totalTrades: trades.length,
@@ -129,8 +145,10 @@ export function calculateTradeStats(trades: TradeRecord[]) {
     sellVolumeUsd,
     buyTradeCount: buyTrades.length,
     sellTradeCount: sellTrades.length,
-    avgTradeSizeUsd: totalVolume / trades.length,
-    largestTradeUsd: Math.max(...trades.map(t => t.amountUsd)),
+    avgTradeSizeUsd: hasCompleteVolume && totalVolume !== null ? totalVolume / trades.length : null,
+    largestTradeUsd: hasCompleteVolume
+      ? Math.max(...trades.map((trade) => trade.amountUsd ?? 0))
+      : null,
     traderConcentration,
   };
 }

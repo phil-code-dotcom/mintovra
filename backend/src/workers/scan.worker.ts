@@ -3,7 +3,7 @@ import { hostname } from 'node:os';
 import { coingeckoClient } from '../providers/coingecko/coingecko.client.js';
 import { heliusClient } from '../providers/helius/helius.client.js';
 import { rugcheckClient } from '../providers/rugcheck/rugcheck.client.js';
-import { normalizeToken, normalizePools, normalizeTrades, normalizeHolders, type NormalizedHolder } from '../normalizers/token.normalizer.js';
+import { normalizeToken, normalizePools, normalizeTrades, normalizeHolders, normalizeOHLCV, type NormalizedHolder } from '../normalizers/token.normalizer.js';
 import type { RugCheckTokenReport } from '../providers/rugcheck/rugcheck.types.js';
 import { aggregateMarketData, type TradeRecord } from '../normalizers/market.normalizer.js';
 import { runAllAnalyzers, type AnalysisContext, type CreatorData } from '../analyzers/market.analyzer.js';
@@ -15,7 +15,7 @@ import {
   type InvestigationService,
 } from '../services/investigation.service.js';
 import type {
-  JobDto, JobRepository, ProviderRunInput, ScanDepthValue,
+  JobDto, JobRepository, ObservationKind, ProviderRunInput, ScanDepthValue, ScanObservationInput,
 } from '../repositories/repository.types.js';
 
 interface WorkerLogger {
@@ -91,15 +91,14 @@ export class ScanWorker {
 
     // Wave 2: trades/OHLCV need a pool address from wave 1.
     const poolsData = poolsResult.status === 'fulfilled' ? poolsResult.value : null;
-    const primaryPool =
-      poolsData?.status === 'success' && poolsData.data?.data?.length
-        ? poolsData.data.data[0]?.attributes
-        : undefined;
+    const primaryPool = poolsData?.status === 'success'
+      ? normalizePools(poolsData).sort((a, b) => (b.liquidityUsd ?? -1) - (a.liquidityUsd ?? -1))[0]
+      : undefined;
 
     const tradesResult = includeTrades
       ? await Promise.allSettled([
           primaryPool
-            ? coingeckoClient.getPoolTrades(primaryPool.address, { limit: 100 })
+            ? coingeckoClient.getPoolTrades(primaryPool.poolAddress, { limit: 100 })
             : Promise.resolve({
                 provider: 'coingecko' as const,
                 status: 'unavailable' as const,
@@ -113,7 +112,7 @@ export class ScanWorker {
     const ohlcvResult = includeOhlcv
       ? await Promise.allSettled([
           primaryPool
-            ? coingeckoClient.getPoolOHLCV(primaryPool.address, '1h', { limit: 100 })
+            ? coingeckoClient.getPoolOHLCV(primaryPool.poolAddress, '1h', { limit: 100 })
             : Promise.resolve({
                 provider: 'coingecko' as const,
                 status: 'unavailable' as const,
@@ -151,15 +150,21 @@ export class ScanWorker {
       },
     });
 
-    const ctx = buildAnalysisContext(
+    const built = buildAnalysisContext(
       mintAddress,
       tokenResult?.status === 'fulfilled' ? tokenResult.value : null,
       poolsResult.status === 'fulfilled' ? poolsResult.value : null,
       tradesResult?.status === 'fulfilled' ? tradesResult.value : null,
       holdersResult?.status === 'fulfilled' ? holdersResult.value : null,
       heliusResult.status === 'fulfilled' ? heliusResult.value : null,
-      rugcheckResult.status === 'fulfilled' ? rugcheckResult.value : null
+      rugcheckResult.status === 'fulfilled' ? rugcheckResult.value : null,
+      ohlcvResult?.status === 'fulfilled' ? ohlcvResult.value : null
     );
+    const ctx = built.context;
+    await investigation.persistObservations(built.observations.map((observation) => ({
+      ...observation,
+      scanId,
+    })));
 
     const findings = runAllAnalyzers(ctx);
     const report = generateReport(scanId, mintAddress, ctx, findings);
@@ -321,13 +326,34 @@ export function toRugCheckHolders(
   if (!report?.topHolders?.length) return [];
   return report.topHolders.map((h, i) => ({
     wallet: h.address,
-    tokenAccount: h.owner ?? h.address,
+    tokenAccount: null,
+    ownerAddress: h.owner ?? null,
     amount: h.uiAmountString ?? String(h.amount ?? ''),
     percentage: h.pct,
     rank: i + 1,
-    isContract: false,
+    isContract: null,
+    accountClassification: 'unknown',
     source: 'rugcheck',
   }));
+}
+
+type BuiltAnalysisContext = {
+  context: AnalysisContext;
+  observations: Omit<ScanObservationInput, 'scanId'>[];
+};
+
+function makeObservation(
+  kind: ObservationKind,
+  provider: string,
+  observedAt: string,
+  data: unknown
+): Omit<ScanObservationInput, 'scanId'> {
+  return {
+    kind,
+    provider,
+    observedAt: new Date(observedAt),
+    data: JSON.parse(JSON.stringify(data)) as ScanObservationInput['data'],
+  };
 }
 
 function buildAnalysisContext(
@@ -337,13 +363,13 @@ function buildAnalysisContext(
   tradesData: Awaited<ReturnType<typeof coingeckoClient.getPoolTrades>> | null,
   holdersData: Awaited<ReturnType<typeof coingeckoClient.getTopHolders>> | null,
   heliusData: Awaited<ReturnType<typeof heliusClient.getTokenMetadata>> | null,
-  rugcheckData: Awaited<ReturnType<typeof rugcheckClient.getTokenReport>> | null
-): AnalysisContext {
+  rugcheckData: Awaited<ReturnType<typeof rugcheckClient.getTokenReport>> | null,
+  ohlcvData: Awaited<ReturnType<typeof coingeckoClient.getPoolOHLCV>> | null
+): BuiltAnalysisContext {
   const normalizedToken = tokenData ? normalizeToken(tokenData) : null;
   const normalizedPools = poolsData ? normalizePools(poolsData) : [];
-  const primaryPoolAddress = poolsData?.status === 'success'
-    ? poolsData.data?.data?.[0]?.attributes?.address ?? ''
-    : '';
+  const primaryPoolAddress = normalizedPools
+    .sort((a, b) => (b.liquidityUsd ?? -1) - (a.liquidityUsd ?? -1))[0]?.poolAddress ?? '';
   const normalizedTrades = tradesData ? normalizeTrades(tradesData, primaryPoolAddress) : [];
   const coinGeckoHolders = holdersData ? normalizeHolders(holdersData)?.holders ?? [] : [];
   // CoinGecko holders is Analyst-plan-gated (401 on Demo, verified live);
@@ -352,9 +378,37 @@ function buildAnalysisContext(
     ? coinGeckoHolders
     : toRugCheckHolders(rugcheckData?.status === 'success' ? rugcheckData.data : null);
 
-  const marketSnapshot = normalizedToken && normalizedPools.length > 0
-    ? aggregateMarketData(normalizedToken, normalizedPools, normalizedTrades)
+  const observations: BuiltAnalysisContext['observations'] = [];
+  const marketObservedAt = [tokenData?.observedAt, poolsData?.observedAt]
+    .filter((value): value is string => Boolean(value))
+    .sort()
+    .at(-1) ?? new Date().toISOString();
+  const marketSnapshot = normalizedToken || normalizedPools.length > 0
+    ? aggregateMarketData(mintAddress, normalizedToken, normalizedPools, marketObservedAt)
     : null;
+  if (marketSnapshot) {
+    observations.push(makeObservation('market', 'coingecko', marketObservedAt, {
+      ...marketSnapshot,
+      token: normalizedToken,
+    }));
+  }
+  if (poolsData?.status === 'success') {
+    observations.push(makeObservation('pools', 'coingecko', poolsData.observedAt, normalizedPools));
+  }
+  if (tradesData?.status === 'success') {
+    observations.push(makeObservation('trades', 'coingecko', tradesData.observedAt, normalizedTrades));
+  }
+  if (ohlcvData?.status === 'success') {
+    observations.push(makeObservation('ohlcv', 'coingecko', ohlcvData.observedAt, normalizeOHLCV(ohlcvData)));
+  }
+  if (holdersData?.status === 'success' || normalizedHolders.length > 0) {
+    observations.push(makeObservation(
+      'holders',
+      normalizedHolders[0]?.source ?? 'coingecko',
+      holdersData?.observedAt ?? rugcheckData?.observedAt ?? new Date().toISOString(),
+      normalizedHolders
+    ));
+  }
 
   const tradeRecords: TradeRecord[] = normalizedTrades.map((t) => ({
     signature: t.signature,
@@ -377,17 +431,26 @@ function buildAnalysisContext(
     source: 'helius',
     observedAt: heliusData.observedAt,
   } : undefined;
+  if (tokenControls) {
+    observations.push(makeObservation('token_controls', 'helius', tokenControls.observedAt, tokenControls));
+  }
 
   const creatorData = toCreatorData(rugcheckData);
+  if (creatorData) {
+    observations.push(makeObservation('creator', 'rugcheck', creatorData.observedAt, creatorData));
+  }
 
   return {
-    mint: mintAddress,
-    marketSnapshot: marketSnapshot ?? undefined,
-    trades: tradeRecords.length > 0 ? tradeRecords : undefined,
-    holders: normalizedHolders.length > 0 ? normalizedHolders : undefined,
-    tokenControls,
-    creatorData,
-    walletRelationships: undefined,
+    context: {
+      mint: mintAddress,
+      marketSnapshot: marketSnapshot ?? undefined,
+      trades: tradeRecords.length > 0 ? tradeRecords : undefined,
+      holders: normalizedHolders.length > 0 ? normalizedHolders : undefined,
+      tokenControls,
+      creatorData,
+      walletRelationships: undefined,
+    },
+    observations,
   };
 }
 

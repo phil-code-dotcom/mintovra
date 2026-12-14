@@ -10,6 +10,7 @@ import scansRoutes from './routes/scans.routes.js';
 import tokensRoutes from './routes/tokens.routes.js';
 import reportsRoutes from './routes/reports.routes.js';
 import aiRoutes from './routes/ai.routes.js';
+import analyticsRoutes from './routes/analytics.routes.js';
 import telegramRoutes from './routes/telegram.routes.js';
 import { toAppError, isAppError } from './utils/errors.js';
 
@@ -115,6 +116,7 @@ export async function buildApp(contextOverride?: AppContext): Promise<FastifyIns
   await app.register(scansRoutes, { prefix: '/api/v1' });
   await app.register(tokensRoutes, { prefix: '/api/v1' });
   await app.register(reportsRoutes, { prefix: '/api/v1' });
+  await app.register(analyticsRoutes, { prefix: '/api/v1' });
   await app.register(aiRoutes, { prefix: '/api/v1' });
 
   // Graceful shutdown

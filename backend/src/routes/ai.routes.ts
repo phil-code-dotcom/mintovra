@@ -9,8 +9,53 @@ const askQuestionSchema = {
   },
 };
 
+const aiReportRequestSchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    regenerate: { type: 'boolean' },
+  },
+};
+
 const aiRoutes: FastifyPluginAsync = async (fastify) => {
   const investigation = fastify.appContext.investigation;
+
+  fastify.get<{
+    Params: { scanId: string };
+  }>('/scans/:scanId/ai-report', {
+    schema: {
+      params: {
+        type: 'object',
+        properties: { scanId: { type: 'string', pattern: '^scan_' } },
+        required: ['scanId'],
+      },
+    },
+  }, async (request, reply) => {
+    return reply.send(await investigation.getAiInvestigationReport(request.params.scanId));
+  });
+
+  fastify.post<{
+    Params: { scanId: string };
+    Body: { regenerate?: boolean };
+  }>('/scans/:scanId/ai-report', {
+    config: {
+      rateLimit: { max: 5, timeWindow: 60_000 },
+    },
+    schema: {
+      params: {
+        type: 'object',
+        properties: { scanId: { type: 'string', pattern: '^scan_' } },
+        required: ['scanId'],
+      },
+      body: aiReportRequestSchema,
+    },
+  }, async (request, reply) => {
+    const report = await investigation.generateAiInvestigationReport(
+      request.params.scanId,
+      { regenerate: request.body.regenerate }
+    );
+    return reply.send(report);
+  });
 
   fastify.post<{
     Params: { scanId: string };

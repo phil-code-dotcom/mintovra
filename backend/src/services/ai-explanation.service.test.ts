@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  aiInvestigationContentSchema,
   GeminiExplanationService,
   reportForExplanationSchema,
 } from './ai-explanation.service.js';
@@ -43,6 +44,29 @@ function responseWithExplanation(findingCodes: string[]): Response {
   }), { status: 200 });
 }
 
+function responseWithAiReport(evidenceRef: string): Response {
+  return new Response(JSON.stringify({
+    candidates: [{
+      content: {
+        parts: [{
+          text: JSON.stringify({
+            overallAssessment: 'The available evidence is limited.',
+            executiveSummary: 'The report contains one market signal.',
+            findingExplanations: [{
+              findingCode: 'LOW_LIQUIDITY',
+              explanation: 'The reported liquidity is low.',
+              evidenceRefs: ['finding:LOW_LIQUIDITY:0'],
+            }],
+            positiveIndicators: [{ evidenceRef, explanation: 'The provider returned an observed market value.' }],
+            missingInformation: [],
+            recommendedInvestigations: ['Review additional market observations over time.'],
+          }),
+        }],
+      },
+    }],
+  }), { status: 200 });
+}
+
 describe('GeminiExplanationService', () => {
   it('returns citations from the report rather than model-generated evidence', async () => {
     const service = new GeminiExplanationService(
@@ -70,5 +94,36 @@ describe('GeminiExplanationService', () => {
 
     await expect(service.answer(report, 'What happened?'))
       .rejects.toThrow('Provider cited a finding outside the report');
+  });
+
+  it('creates a structured interpretation with citations limited to stored evidence', async () => {
+    const service = new GeminiExplanationService(
+      'test-key',
+      'gemini-test',
+      async () => responseWithAiReport('market:coingecko')
+    );
+    const facts = [
+      { evidenceRef: 'market:coingecko', category: 'market', source: 'coingecko', observedAt: '2026-12-14T10:00:00Z', value: { liquidityUsd: 5000 } },
+      { evidenceRef: 'finding:LOW_LIQUIDITY:0', category: 'market', source: 'coingecko', observedAt: '2026-12-14T10:00:00Z', value: 5000 },
+    ];
+
+    const result = await service.generateInvestigationReport(report, facts);
+
+    expect(aiInvestigationContentSchema.safeParse(result).success).toBe(true);
+    expect(result.positiveIndicators[0]?.evidenceRef).toBe('market:coingecko');
+  });
+
+  it('rejects generated positive claims citing evidence absent from the investigation', async () => {
+    const service = new GeminiExplanationService(
+      'test-key',
+      'gemini-test',
+      async () => responseWithAiReport('made-up-evidence')
+    );
+    const facts = [
+      { evidenceRef: 'finding:LOW_LIQUIDITY:0', category: 'market', source: 'coingecko', observedAt: '2026-12-14T10:00:00Z', value: 5000 },
+    ];
+
+    await expect(service.generateInvestigationReport(report, facts))
+      .rejects.toThrow('Provider cited evidence outside the investigation');
   });
 });

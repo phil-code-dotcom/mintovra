@@ -1,14 +1,21 @@
+import { createHash } from 'node:crypto';
 import { validateMintAddress } from '../utils/solana.js';
 import { AppError, NotFoundError, ValidationError } from '../utils/errors.js';
+import { getEnv } from '../config/env.js';
 import type { ScanListResponse, ScanResponse } from '../schemas/scan.schema.js';
 import type { ScanReport } from '../analyzers/risk-engine/rules.js';
 import {
   GeminiExplanationService,
+  aiInvestigationContentSchema,
   reportForExplanationSchema,
+  type AiInvestigationContent,
+  type ReportEvidenceFact,
   type ReportExplanation,
 } from './ai-explanation.service.js';
+import { toAiEvidenceFacts, toAiReportResponse } from './ai-report.utils.js';
 import type {
-  JobRepository, NotificationRepository, ReportRepository, ScanDto,
+  AiReportDto, JobRepository, NotificationRepository, ProviderRunInput,
+  ReportRepository, ScanDto, ScanObservationDto, ScanObservationInput,
   ScanRepository, TokenDto, TokenRepository, UserRepository,
   ScanDepthValue, ScanStatusValue,
 } from '../repositories/repository.types.js';
@@ -29,6 +36,36 @@ export interface CreateInvestigationInput {
 export type ReportResult =
   | ScanReport
   | { pending: true; scanId: string; status: string; message: string };
+
+export interface AiReportResponse {
+  scanId: string;
+  status: 'generating' | 'ready' | 'failed';
+  version?: number;
+  model?: string;
+  promptVersion?: string;
+  generatedAt?: string;
+  content?: AiInvestigationContent;
+  errorCode?: string;
+}
+
+export interface AnalyticsResponse {
+  scanId: string;
+  mintAddress: string;
+  observations: Array<{
+    id: string;
+    kind: string;
+    provider: string;
+    observedAt: string;
+    data: unknown;
+  }>;
+  sources: Array<{
+    provider: string;
+    endpoint?: string;
+    status: 'success' | 'error' | 'unavailable';
+    errorCode?: string;
+    durationMs?: number;
+  }>;
+}
 
 const TERMINAL_STATUSES: ScanStatusValue[] = ['completed', 'partial', 'failed'];
 const IN_PROGRESS_STATUSES: ScanStatusValue[] = [
@@ -214,6 +251,120 @@ export class InvestigationService {
     };
   }
 
+  async getInvestigationAnalytics(scanId: string, requester?: Requester): Promise<AnalyticsResponse> {
+    const scan = await this.getInvestigation(scanId, requester);
+    const [observations, providerRuns] = await Promise.all([
+      this.deps.reports.findObservations(scanId),
+      this.deps.reports.listProviderRuns(scanId),
+    ]);
+    return {
+      scanId,
+      mintAddress: scan.mintAddress,
+      observations: observations.map((observation) => ({
+        id: observation.id,
+        kind: observation.kind,
+        provider: observation.provider,
+        observedAt: observation.observedAt.toISOString(),
+        data: observation.data,
+      })),
+      sources: providerRuns.map(({ provider, endpoint, status, errorCode, durationMs }) => ({
+        provider,
+        endpoint,
+        status,
+        errorCode,
+        durationMs,
+      })),
+    };
+  }
+
+  async getAiInvestigationReport(
+    scanId: string,
+    requester?: Requester
+  ): Promise<AiReportResponse | null> {
+    await this.getInvestigation(scanId, requester);
+    const record = await this.deps.reports.findAiReport(scanId);
+    return record ? toAiReportResponse(record) : null;
+  }
+
+  async generateAiInvestigationReport(
+    scanId: string,
+    options: { regenerate?: boolean } = {},
+    requester?: Requester
+  ): Promise<AiReportResponse> {
+    if (!this.deps.gemini) {
+      return { scanId, status: 'failed', errorCode: 'AI_NOT_CONFIGURED' };
+    }
+
+    const deterministicReport = await this.getInvestigationReport(scanId, requester);
+    if ('pending' in deterministicReport) {
+      throw new AppError('REPORT_NOT_READY', 'Report is not ready yet', 409);
+    }
+    const observations = await this.deps.reports.findObservations(scanId);
+    const facts: ReportEvidenceFact[] = [
+      ...toAiEvidenceFacts(observations),
+      ...deterministicReport.findings.flatMap((finding) =>
+        finding.evidence.map((evidence, index) => ({
+          evidenceRef: `finding:${finding.code}:${index}`,
+          category: finding.category,
+          source: evidence.source,
+          observedAt: evidence.timestamp,
+          value: evidence.value ?? evidence.description,
+        }))
+      ),
+    ];
+    const evidenceHash = createHash('sha256')
+      .update(JSON.stringify({ deterministicReport, facts }))
+      .digest('hex');
+    const cached = await this.deps.reports.findAiReport(scanId, evidenceHash);
+    if (cached && !options.regenerate) return toAiReportResponse(cached);
+    const utcDayStart = new Date();
+    utcDayStart.setUTCHours(0, 0, 0, 0);
+    const count = await this.deps.reports.countAiReportsSince(utcDayStart);
+    if (count >= getEnv().GEMINI_REPORTS_PER_DAY) {
+      throw new AppError('AI_DAILY_LIMIT', 'Daily AI report limit reached; the evidence report remains available.', 429);
+    }
+
+    const latest = await this.deps.reports.findAiReport(scanId);
+    const record = await this.deps.reports.createAiReport({
+      scanId,
+      version: (latest?.version ?? 0) + 1,
+      status: 'generating',
+      evidenceHash,
+      model: getEnv().GEMINI_MODEL,
+      promptVersion: '1',
+    });
+
+    const parsedReport = reportForExplanationSchema.safeParse(deterministicReport);
+    if (!parsedReport.success || parsedReport.data.scanId !== scanId) {
+      await this.deps.reports.updateAiReport(record.id, {
+        status: 'failed',
+        errorCode: 'INVALID_REPORT',
+      });
+      return { scanId, status: 'failed', version: record.version, errorCode: 'INVALID_REPORT' };
+    }
+
+    try {
+      const content = await this.deps.gemini.generateInvestigationReport(parsedReport.data, facts);
+      const saved = await this.deps.reports.updateAiReport(record.id, {
+        status: 'ready',
+        content,
+        generatedAt: new Date(),
+      });
+      return toAiReportResponse(saved);
+    } catch (error) {
+      const errorCode = error instanceof AppError
+        ? error.code
+        : error instanceof Error && 'providerCode' in error && typeof error.providerCode === 'string'
+          ? error.providerCode
+          : 'AI_GENERATION_FAILED';
+      const saved = await this.deps.reports.updateAiReport(record.id, {
+        status: 'failed',
+        errorCode,
+      });
+      return toAiReportResponse(saved);
+    }
+  }
+
   async askInvestigationQuestion(
     scanId: string,
     question: string,
@@ -282,6 +433,10 @@ export class InvestigationService {
     await this.deps.reports.recordProviderRun(input);
   }
 
+  async persistObservations(inputs: ScanObservationInput[]): Promise<void> {
+    await this.deps.reports.saveObservations(inputs);
+  }
+
   async ensureTelegramUser(telegramAccountId: string): Promise<string> {
     return this.deps.users.ensureUserForTelegramAccount(telegramAccountId);
   }
@@ -312,4 +467,5 @@ export class InvestigationService {
       throw new NotFoundError('Scan', scanId);
     }
   }
+
 }

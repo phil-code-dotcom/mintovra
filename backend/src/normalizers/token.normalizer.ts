@@ -30,15 +30,15 @@ export interface NormalizedPool {
   name: string;
   baseMint: string;
   quoteMint: string;
-  liquidityUsd: number;
-  volume24hUsd: number;
-  volume1hUsd: number;
-  volume6hUsd: number;
-  volume12hUsd: number;
-  priceChange1h: number;
-  priceChange6h: number;
-  priceChange12h: number;
-  priceChange24h: number;
+  liquidityUsd: number | null;
+  volume24hUsd: number | null;
+  volume1hUsd: number | null;
+  volume6hUsd: number | null;
+  volume12hUsd: number | null;
+  priceChange1h: number | null;
+  priceChange6h: number | null;
+  priceChange12h: number | null;
+  priceChange24h: number | null;
   createdAt: string;
   source: 'coingecko';
 }
@@ -49,8 +49,8 @@ export interface NormalizedTrade {
   trader: string;
   side: 'buy' | 'sell';
   amount: string;
-  amountUsd: number;
-  priceUsd: number;
+  amountUsd: number | null;
+  priceUsd: number | null;
   blockTime: string;
   poolAddress: string;
   source: 'coingecko';
@@ -62,17 +62,19 @@ export interface NormalizedOHLCV {
   high: number;
   low: number;
   close: number;
-  volume: number;
+  volume: number | null;
   source: 'coingecko';
 }
 
 export interface NormalizedHolder {
   wallet: string;
-  tokenAccount: string;
+  tokenAccount: string | null;
+  ownerAddress: string | null;
   amount: string;
-  percentage: number;
+  percentage: number | null;
   rank: number;
-  isContract: boolean;
+  isContract: boolean | null;
+  accountClassification: 'pool' | 'exchange' | 'burn' | 'program' | 'wallet' | 'unknown';
   source: string;
 }
 
@@ -88,10 +90,6 @@ function num(value: string | number | undefined | null): number | null {
   if (value === undefined || value === null) return null;
   const n = typeof value === 'number' ? value : Number.parseFloat(value);
   return Number.isFinite(n) ? n : null;
-}
-
-function num0(value: string | number | undefined | null): number {
-  return num(value) ?? 0;
 }
 
 function stripSolanaPrefix(id: string | undefined): string {
@@ -115,7 +113,7 @@ export function normalizeToken(result: ProviderResult<CoinGeckoTokenResponse>): 
     decimals: attrs.decimals ?? null,
     supply: attrs.total_supply ?? null,
     marketCapUsd: marketCap,
-    fdvUsd: num(attrs.fdv_usd) ?? marketCap,
+    fdvUsd: num(attrs.fdv_usd),
     priceUsd: num(attrs.price_usd),
     volume24hUsd: num(attrs.volume_usd?.h24),
     priceChange24h: null,
@@ -139,15 +137,15 @@ export function normalizePools(result: ProviderResult<CoinGeckoPoolsResponse>): 
       name: attrs.name,
       baseMint: stripSolanaPrefix(item.relationships?.base_token?.data?.id),
       quoteMint: stripSolanaPrefix(item.relationships?.quote_token?.data?.id),
-      liquidityUsd: num0(attrs.reserve_in_usd),
-      volume24hUsd: num0(volume.h24),
-      volume1hUsd: num0(volume.h1),
-      volume6hUsd: num0(volume.h6),
-      volume12hUsd: num0(volume.h12),
-      priceChange1h: num0(changes.h1),
-      priceChange6h: num0(changes.h6),
-      priceChange12h: num0(changes.h12),
-      priceChange24h: num0(changes.h24),
+      liquidityUsd: num(attrs.reserve_in_usd),
+      volume24hUsd: num(volume.h24),
+      volume1hUsd: num(volume.h1),
+      volume6hUsd: num(volume.h6),
+      volume12hUsd: num(volume.h12),
+      priceChange1h: num(changes.h1),
+      priceChange6h: num(changes.h6),
+      priceChange12h: num(changes.h12),
+      priceChange24h: num(changes.h24),
       createdAt: attrs.pool_created_at ?? '',
       source: 'coingecko' as const,
     };
@@ -171,8 +169,8 @@ export function normalizeTrades(
       trader: a.tx_from_address,
       side: a.kind,
       amount: String(isBuy ? a.to_token_amount : a.from_token_amount),
-      amountUsd: num0(a.volume_in_usd),
-      priceUsd: num0(isBuy ? a.price_to_in_usd : a.price_from_in_usd),
+      amountUsd: num(a.volume_in_usd),
+      priceUsd: num(isBuy ? a.price_to_in_usd : a.price_from_in_usd),
       blockTime: a.block_timestamp,
       poolAddress,
       source: 'coingecko',
@@ -186,15 +184,30 @@ export function normalizeOHLCV(result: ProviderResult<CoinGeckoOHLCVResponse>): 
   const list = result.data?.data?.attributes?.ohlcv_list;
   if (!Array.isArray(list)) return [];
 
-  return list.map(([timestamp, open, high, low, close, volume]) => ({
-    timestamp: new Date(Number(timestamp) * 1000).toISOString(),
-    open: num0(open),
-    high: num0(high),
-    low: num0(low),
-    close: num0(close),
-    volume: num0(volume),
-    source: 'coingecko' as const,
-  }));
+  return list.flatMap(([timestamp, open, high, low, close, volume]) => {
+    const observedTimestamp = num(timestamp);
+    const openValue = num(open);
+    const highValue = num(high);
+    const lowValue = num(low);
+    const closeValue = num(close);
+    if (
+      observedTimestamp === null || openValue === null || highValue === null
+      || lowValue === null || closeValue === null
+    ) return [];
+
+    const observedDate = new Date(observedTimestamp * 1000);
+    if (!Number.isFinite(observedDate.getTime())) return [];
+
+    return [{
+      timestamp: observedDate.toISOString(),
+      open: openValue,
+      high: highValue,
+      low: lowValue,
+      close: closeValue,
+      volume: num(volume),
+      source: 'coingecko' as const,
+    }];
+  });
 }
 
 export function normalizeHolders(result: ProviderResult<CoinGeckoTopHoldersResponse>): NormalizedHolders | null {
@@ -208,11 +221,13 @@ export function normalizeHolders(result: ProviderResult<CoinGeckoTopHoldersRespo
       mint: data.token_address ?? '',
       holders: data.holders.map((h, i) => ({
         wallet: h.address,
-        tokenAccount: h.address,
+        tokenAccount: null,
+        ownerAddress: null,
         amount: String(h.amount),
         percentage: h.percentage,
         rank: h.rank ?? i + 1,
-        isContract: h.is_contract ?? false,
+        isContract: h.is_contract ?? null,
+        accountClassification: h.is_contract === true ? 'program' : 'unknown',
         source: 'coingecko',
       })),
       totalHolders: data.total_holders ?? data.holders.length,
@@ -229,11 +244,13 @@ export function normalizeHolders(result: ProviderResult<CoinGeckoTopHoldersRespo
       if (!a?.address) return;
       holders.push({
         wallet: a.address,
-        tokenAccount: a.address,
+        tokenAccount: null,
+        ownerAddress: null,
         amount: String(a.amount ?? ''),
-        percentage: a.percentage ?? 0,
+        percentage: a.percentage ?? null,
         rank: i + 1,
-        isContract: a.is_contract ?? false,
+        isContract: a.is_contract ?? null,
+        accountClassification: a.is_contract === true ? 'program' : 'unknown',
         source: 'coingecko',
       });
     });
